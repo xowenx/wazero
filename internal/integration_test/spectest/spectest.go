@@ -378,6 +378,12 @@ func Run(t *testing.T, testDataFS embed.FS, ctx context.Context, config wazero.R
 // we only want to run specific command while running "module" command to instantiate a module. If you don't need it,
 // just pass -1.
 func RunCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, config wazero.RuntimeConfig, mandatoryLine, lineBegin, lineEnd int) {
+	runCase(t, testDataFS, f, ctx, config, mandatoryLine, lineBegin, lineEnd, spectestWasm)
+}
+
+// runCase accepts the support module separately for engines which implement
+// only the subset of spectest imports needed by the selected cases.
+func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, config wazero.RuntimeConfig, mandatoryLine, lineBegin, lineEnd int, support []byte) {
 	raw, err := testDataFS.ReadFile(testdataPath(f + ".json"))
 	require.NoError(t, err)
 
@@ -392,7 +398,7 @@ func RunCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 			require.NoError(t, r.Close(ctx))
 		}()
 
-		_, err := r.InstantiateWithConfig(ctx, spectestWasm, wazero.NewModuleConfig())
+		_, err := r.InstantiateWithConfig(ctx, support, wazero.NewModuleConfig())
 		require.NoError(t, err)
 
 		modules := make(map[string]api.Module)
