@@ -13,9 +13,9 @@ import (
 )
 
 var (
-	//go:embed testdata/goengine/moonbit/limit.wasm
+	//go:embed examples/goengine/testdata/limit.wasm
 	moonBitOriginal []byte
-	//go:embed testdata/goengine/moonbit/limit.mvp.wasm
+	//go:embed examples/goengine/testdata/limit.mvp.wasm
 	moonBitMVP []byte
 )
 
