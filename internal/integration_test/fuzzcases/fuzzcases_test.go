@@ -130,11 +130,13 @@ func Test704(t *testing.T) {
 }
 
 func Test708(t *testing.T) {
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		_, err := r.Instantiate(ctx, getWasmBinary(t, "708"))
-		require.NotNil(t, err)
-		require.Contains(t, err.Error(), "out of bounds memory access")
-	})
+	run(t, replay708)
+}
+
+func replay708(t *testing.T, r wazero.Runtime) {
+	_, err := r.Instantiate(ctx, getWasmBinary(t, "708"))
+	require.NotNil(t, err)
+	require.Contains(t, err.Error(), "out of bounds memory access")
 }
 
 func Test709(t *testing.T) {
@@ -265,19 +267,21 @@ func Test722(t *testing.T) {
 }
 
 func Test725(t *testing.T) {
-	functions := []string{"i32.load8_s", "i32.load16_s"}
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		mod, err := r.Instantiate(ctx, getWasmBinary(t, "725"))
-		require.NoError(t, err)
+	run(t, replay725)
+}
 
-		for _, fn := range functions {
-			f := mod.ExportedFunction(fn)
-			require.NotNil(t, f)
-			_, err := f.Call(ctx)
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "out of bounds memory")
-		}
-	})
+func replay725(t *testing.T, r wazero.Runtime) {
+	functions := []string{"i32.load8_s", "i32.load16_s"}
+	mod, err := r.Instantiate(ctx, getWasmBinary(t, "725"))
+	require.NoError(t, err)
+
+	for _, fn := range functions {
+		f := mod.ExportedFunction(fn)
+		require.NotNil(t, f)
+		_, err := f.Call(ctx)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "out of bounds memory")
+	}
 }
 
 // Test730 ensures that the vector min/max operations comply with the spec wrt sign bits of zeros:
@@ -314,36 +318,38 @@ func Test730(t *testing.T) {
 }
 
 func Test733(t *testing.T) {
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		mod, err := r.Instantiate(ctx, getWasmBinary(t, "733"))
+	run(t, replay733)
+}
+
+func replay733(t *testing.T, r wazero.Runtime) {
+	mod, err := r.Instantiate(ctx, getWasmBinary(t, "733"))
+	require.NoError(t, err)
+
+	t.Run("out of bounds", func(t *testing.T) {
+		f := mod.ExportedFunction("out of bounds")
+		require.NotNil(t, f)
+		_, err = f.Call(ctx)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "out of bounds memory")
+	})
+
+	t.Run("store higher offset", func(t *testing.T) {
+		if testing.Short() {
+			// Note: this case uses large memory space, so can be slow like 1 to 2 seconds even without -race.
+			// The reason is that this test requires roughly 2GB of in-Wasm memory.
+			t.SkipNow()
+		}
+		f := mod.ExportedFunction("store higher offset")
+		require.NotNil(t, f)
+		_, err = f.Call(ctx)
 		require.NoError(t, err)
 
-		t.Run("out of bounds", func(t *testing.T) {
-			f := mod.ExportedFunction("out of bounds")
-			require.NotNil(t, f)
-			_, err = f.Call(ctx)
-			require.Error(t, err)
-			require.Contains(t, err.Error(), "out of bounds memory")
-		})
+		mem := mod.Memory()
+		require.NotNil(t, mem)
 
-		t.Run("store higher offset", func(t *testing.T) {
-			if testing.Short() {
-				// Note: this case uses large memory space, so can be slow like 1 to 2 seconds even without -race.
-				// The reason is that this test requires roughly 2GB of in-Wasm memory.
-				t.SkipNow()
-			}
-			f := mod.ExportedFunction("store higher offset")
-			require.NotNil(t, f)
-			_, err = f.Call(ctx)
-			require.NoError(t, err)
-
-			mem := mod.Memory()
-			require.NotNil(t, mem)
-
-			v, ok := mem.ReadUint64Le(0x80000100)
-			require.True(t, ok)
-			require.Equal(t, uint64(0xffffffffffffffff), v)
-		})
+		v, ok := mem.ReadUint64Le(0x80000100)
+		require.True(t, ok)
+		require.Equal(t, uint64(0xffffffffffffffff), v)
 	})
 }
 
@@ -625,20 +631,22 @@ func Test1812(t *testing.T) {
 	if !platform.CompilerSupported() {
 		return
 	}
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		mod, err := r.Instantiate(ctx, getWasmBinary(t, "1812"))
-		require.NoError(t, err)
-		m := mod.(*wasm.ModuleInstance)
-		res, err := m.ExportedFunction("").Call(ctx)
-		require.NoError(t, err)
-		require.Equal(t,
-			[]uint64{
-				0x8301fd00, 0xfd838783, 0x87878383, 0x9b000087, 0x170001fd,
-				0xfd8383fd, 0x87838301, 0x878787, 0x83fd9b00, 0x201fd83, 0x878783,
-				0x83fd9b00, 0x9b00fd83, 0xfd8383fd, 0x87838301, 0x87878787,
-				0xfd9b0000, 0x87878383, 0x1fd8383,
-			}, res)
-	})
+	run(t, replay1812)
+}
+
+func replay1812(t *testing.T, r wazero.Runtime) {
+	mod, err := r.Instantiate(ctx, getWasmBinary(t, "1812"))
+	require.NoError(t, err)
+	m := mod.(*wasm.ModuleInstance)
+	res, err := m.ExportedFunction("").Call(ctx)
+	require.NoError(t, err)
+	require.Equal(t,
+		[]uint64{
+			0x8301fd00, 0xfd838783, 0x87878383, 0x9b000087, 0x170001fd,
+			0xfd8383fd, 0x87838301, 0x878787, 0x83fd9b00, 0x201fd83, 0x878783,
+			0x83fd9b00, 0x9b00fd83, 0xfd8383fd, 0x87838301, 0x87878787,
+			0xfd9b0000, 0x87878383, 0x1fd8383,
+		}, res)
 }
 
 // Test1817 tests that v128.store uses the right memory layout.
@@ -870,13 +878,15 @@ func Test2017(t *testing.T) {
 	if !platform.CompilerSupported() {
 		return
 	}
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		mod, err := r.Instantiate(ctx, getWasmBinary(t, "2017"))
-		require.NoError(t, err)
-		_, err = mod.ExportedFunction("").Call(ctx)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), "integer divide by zero")
-	})
+	run(t, replay2017)
+}
+
+func replay2017(t *testing.T, r wazero.Runtime) {
+	mod, err := r.Instantiate(ctx, getWasmBinary(t, "2017"))
+	require.NoError(t, err)
+	_, err = mod.ExportedFunction("").Call(ctx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "integer divide by zero")
 }
 
 func Test2031(t *testing.T) {
@@ -979,10 +989,12 @@ func Test2060(t *testing.T) {
 }
 
 func Test2070(t *testing.T) {
-	run(t, func(t *testing.T, r wazero.Runtime) {
-		_, err := r.Instantiate(ctx, getWasmBinary(t, "2070"))
-		require.NoError(t, err)
-	})
+	run(t, replay2070)
+}
+
+func replay2070(t *testing.T, r wazero.Runtime) {
+	_, err := r.Instantiate(ctx, getWasmBinary(t, "2070"))
+	require.NoError(t, err)
 }
 
 func Test2078(t *testing.T) {
