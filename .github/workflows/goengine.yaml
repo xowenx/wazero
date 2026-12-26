@@ -41,6 +41,12 @@ jobs:
         run: |
           umask 022
           go test -count=1 -timeout=15m ./...
+      - name: Run both replay tests in the nested fuzz module
+        run: |
+          export WASM_BINARY_PATH="$PWD/examples/goengine/testdata/limit.mvp.wasm"
+          test -s "$WASM_BINARY_PATH"
+          cd internal/integration_test/fuzz
+          go test -v -count=1 -timeout=2m ./...
       - name: Verify CGO-disabled compatibility even with the tag
         env:
           CGO_ENABLED: '0'
@@ -68,11 +74,27 @@ jobs:
           gcc --version
           go mod verify
       - name: Vet packages changed by GoEngine
-        run: go vet -tags=wazero_goengine . ./internal/engine/goengine ./internal/integration_test/spectest ./examples/goengine
+        run: >
+          go vet -tags=wazero_goengine . ./internal/engine/goengine ./imports/wasi_snapshot_preview1
+          ./internal/integration_test/engine ./internal/integration_test/bench
+          ./internal/integration_test/spectest ./examples/goengine ./.github/scripts/upstream
       - name: Run the full tagged suite including differential and spec tests
         run: |
           umask 022
-          go test -count=1 -timeout=15m -tags=wazero_goengine ./...
+          report="$RUNNER_TEMP/goengine-tests"
+          mkdir -p "$report"
+          go test -json -count=1 -timeout=20m -tags=wazero_goengine ./... |
+            tee >(gzip -1 > "$report/tests.jsonl.gz") |
+            python3 .github/scripts/upstream/report.py tests "$report"
+          cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve test results and skip reasons
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goengine-tests-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/goengine-tests/
+          if-no-files-found: error
+          retention-days: 30
       - name: Run GoEngine with the race detector
         run: |
           umask 022
@@ -94,5 +116,127 @@ jobs:
         with:
           name: goengine-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/goengine/
+          if-no-files-found: error
+          retention-days: 30
+
+  wazero-benchmarks:
+    name: wazero benchmarks / ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [wazero, zig, wasip1, libsodium]
+    env:
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Prepare the upstream fixtures and run the benchmarks
+        run: |
+          umask 022
+          report="$RUNNER_TEMP/wazero"
+          bash .github/scripts/upstream/wazero.sh "$SUITE" "$report"
+          python3 .github/scripts/upstream/report.py "$SUITE" "$report" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the raw benchmark log and allocation data
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wazero-${{ matrix.suite }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/wazero/
+          if-no-files-found: error
+          retention-days: 30
+
+  moonbit-core:
+    name: MoonBit core / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wasm, wasm-gc]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Verify and install the pinned MoonBit SDK and core
+        id: sdk
+        run: |
+          mkdir -p "$RUNNER_TEMP/core"
+          source .github/scripts/upstream/setup.sh
+          install_moonbit "$TARGET"
+          echo "MOON_HOME=$MOON_HOME" >> "$GITHUB_ENV"
+          echo "$MOON_HOME/bin" >> "$GITHUB_PATH"
+          moon version --all > "$RUNNER_TEMP/core/version.log"
+      - name: Run all upstream core tests
+        run: |
+          cd "$MOON_HOME/lib/core"
+          # The async/shell cases use moonx with versioned Mooncakes packages.
+          if [[ $TARGET == wasm ]]; then moon update; fi
+          log="$RUNNER_TEMP/core/test.log"
+          moon test -v --frozen --release --target "$TARGET" -j 4 > "$log" 2>&1 || { tail -100 "$log"; exit 1; }
+          tail -1 "$log"
+      - name: Run all upstream core benchmarks
+        if: "!cancelled() && steps.sdk.outcome == 'success'"
+        run: |
+          cd "$MOON_HOME/lib/core"
+          log="$RUNNER_TEMP/core/bench.log"
+          moon bench --frozen --release --target "$TARGET" -j 4 > "$log" 2>&1 || { tail -100 "$log"; exit 1; }
+          tail -1 "$log"
+      - name: Summarize upstream test and benchmark counts
+        if: "!cancelled() && steps.sdk.outcome == 'success'"
+        run: python3 .github/scripts/upstream/report.py core "$RUNNER_TEMP/core" "$TARGET" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve individual tests and benchmark measurements
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moonbit-core-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core/
+          if-no-files-found: error
+          retention-days: 30
+
+  moonbit-programs:
+    name: MoonBit programs / V8 and three wazero engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build all seven upstream programs for both targets
+        id: build
+        run: bash .github/scripts/upstream/programs.sh "$RUNNER_TEMP/programs"
+      - name: Smoke test all fourteen modules on Node
+        run: |
+          report="$RUNNER_TEMP/programs"
+          node .github/scripts/upstream/reference.mjs "$report" | tee "$report/node.log"
+      - name: Measure one full run on each engine and verify known blockers
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          export MOONBIT_PROGRAMS="$RUNNER_TEMP/programs"
+          go test -count=1 -timeout=90m -tags=wazero_goengine -v -run '^$' -bench . -benchtime=1x -benchmem \
+            ./.github/scripts/upstream 2>&1 | tee "$MOONBIT_PROGRAMS/bench.log"
+          python3 .github/scripts/upstream/report.py programs "$MOONBIT_PROGRAMS" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve module fingerprints and per-engine measurements
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moonbit-programs-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/programs/*.log
+            ${{ runner.temp }}/programs/*.csv
+            ${{ runner.temp }}/programs/*.md
+            ${{ runner.temp }}/programs/modules.sha256
           if-no-files-found: error
           retention-days: 30

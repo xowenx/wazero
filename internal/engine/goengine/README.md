@@ -1,6 +1,6 @@
 # GoEngine v0.1
 
-[里程碑规格](SPEC.md) · [可运行示例](../../../examples/goengine/) · [三引擎对照](../../../goengine_test.go) · [原始测量数据](../../../examples/goengine/measurements.csv)
+[里程碑规格](SPEC.md) · [v1.0 测试矩阵与复跑方法](COVERAGE.md) · [可运行示例](../../../examples/goengine/) · [三引擎对照](../../../goengine_test.go) · [原始测量数据](../../../examples/goengine/measurements.csv)
 
 我们想验证一件事。保留 wazero 的校验、实例化、宿主接口和公开调用协议，能否把运行时收到的 Wasm 函数交给 Go 自己的编译器，生成受 Go 调度器管理的机器码？
 
@@ -47,7 +47,7 @@ defer r.Close(ctx)
 
 - [整数差分测试](../../../goengine_integer_test.go)动态生成 66 个操作的导出函数。每个引擎执行相同的 13,256 组输入，比较 Wasm 结果位宽和陷阱类别。覆盖有符号溢出、除零、余数、大移位和旋转。
 - [集成测试](../../../goengine_test.go)覆盖带值分支、递归、嵌套循环、跨实例导入、两种宿主函数、内存增长、非对齐访问、越界、取消和陷阱恢复。三种引擎共用相同的 Wasm 输入。
-- [规范执行](../../integration_test/spectest/goengine_test.go)固定选择 14 组 Core V2 脚本，执行 1,440 条返回值、34 条陷阱和 11 条栈耗尽断言。测试模块和预期值沿用上游。默认辅助模块带有浮点和表，这组测试只提供实际需要的 `print` 与 `print_i32` 两个同签名空函数。覆盖范围限于选定脚本。
+- [规范执行](../../integration_test/spectest/goengine_test.go)自动发现 Core V1、V2 和五组提案中的 253 份脚本。35 份通过并实例化模块，10 份通过输入拒绝检查。共执行 2,838 条返回值、66 条陷阱和 22 条栈耗尽断言。204 份脚本遇到已登记的编译限制，另有 4 份仅含 WAT 文本，单独记为跳过。使用上游 guest 和期望值。辅助模块保留所需的整数函数、全局变量及内存。
 - [语料编译](lower_corpus_test.go)对 V1、V2 样本中可接受的 1,793 个函数检查分支目标和栈帧空间。按包含参数、结果和回调参数范围的最终计划去重，811 份计划在单个插件内编译、链接和加载。这项统计不计作规范执行。
 - [生命周期](../../../goengine_runtime_test.go)在宿主回调暂停期间关闭编译句柄、扩大内存并触发 Go GC，恢复后验证原调用仍能写入新页并返回正确结果。[原生入口测试](native_test.go)核对插件函数符号、并发编译去重和错误 IR 的进程隔离。
 - [MoonBit 模块](../../../examples/goengine/testdata/)使用线性内存。原始发布文件包含 `memory.fill`，GoEngine 会明确拒绝。用 Binaryen 125 在构建时展开这条指令后，三个引擎都通过同一组额度和状态断言。两个上游引擎另行核对原始文件的行为。
@@ -69,7 +69,7 @@ CGO_ENABLED=0 go test -short -count=1 -tags=wazero_goengine ./...
 
 go test -tags=wazero_goengine -race -count=1 -run 'TestGoEngine|TestNative|TestCompileNativeErrors|TestEngine|TestLower|TestMemoryAccess' ./internal/engine/goengine .
 go vet -tags=wazero_goengine . ./internal/engine/goengine ./examples/goengine ./internal/integration_test/spectest
-go test -tags=wazero_goengine -count=1 -v -run '^TestGoEngineCoreV2$' ./internal/integration_test/spectest
+go test -tags=wazero_goengine -count=1 -v -run '^TestGoEngine' ./internal/integration_test/spectest
 go test -tags=wazero_goengine -count=6 -v -run '^TestGoEngineScheduling$' .
 sh examples/goengine/measure.sh
 ```
