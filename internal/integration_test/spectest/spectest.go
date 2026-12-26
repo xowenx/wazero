@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"math"
 	"strconv"
 	"strings"
@@ -383,8 +384,8 @@ func RunCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 
 // runCase accepts the support module separately for engines which implement
 // only the subset of spectest imports needed by the selected cases.
-func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, config wazero.RuntimeConfig, mandatoryLine, lineBegin, lineEnd int, support []byte) {
-	raw, err := testDataFS.ReadFile(testdataPath(f + ".json"))
+func runCase(t *testing.T, testDataFS fs.FS, f string, ctx context.Context, config wazero.RuntimeConfig, mandatoryLine, lineBegin, lineEnd int, support []byte) {
+	raw, err := fs.ReadFile(testDataFS, testdataPath(f+".json"))
 	require.NoError(t, err)
 
 	var base testbase
@@ -414,7 +415,7 @@ func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 				msg := fmt.Sprintf("%s:%d %s", wastName, c.Line, c.CommandType)
 				switch c.CommandType {
 				case "module":
-					buf, err := testDataFS.ReadFile(testdataPath(c.Filename))
+					buf, err := fs.ReadFile(testDataFS, testdataPath(c.Filename))
 					require.NoError(t, err, msg)
 
 					var registeredName string
@@ -473,7 +474,7 @@ func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 				case "assert_malformed":
 					if c.ModuleType != "text" {
 						// We don't support direct loading of wast yet.
-						buf, err := testDataFS.ReadFile(testdataPath(c.Filename))
+						buf, err := fs.ReadFile(testDataFS, testdataPath(c.Filename))
 						require.NoError(t, err, msg)
 						_, err = r.InstantiateWithConfig(ctx, buf, wazero.NewModuleConfig())
 						require.Error(t, err, msg)
@@ -500,7 +501,7 @@ func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 						// We don't support direct loading of wast yet.
 						t.Skip()
 					}
-					buf, err := testDataFS.ReadFile(testdataPath(c.Filename))
+					buf, err := fs.ReadFile(testDataFS, testdataPath(c.Filename))
 					require.NoError(t, err, msg)
 					_, err = r.InstantiateWithConfig(ctx, buf, wazero.NewModuleConfig())
 					require.Error(t, err, msg)
@@ -522,7 +523,7 @@ func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 						// We don't support direct loading of wast yet.
 						t.Skip()
 					}
-					buf, err := testDataFS.ReadFile(testdataPath(c.Filename))
+					buf, err := fs.ReadFile(testDataFS, testdataPath(c.Filename))
 					require.NoError(t, err, msg)
 					_, err = r.InstantiateWithConfig(ctx, buf, wazero.NewModuleConfig())
 					require.Error(t, err, msg)
@@ -544,7 +545,7 @@ func runCase(t *testing.T, testDataFS embed.FS, f string, ctx context.Context, c
 						t.Fatalf("unsupported action type type: %v", c)
 					}
 				case "assert_uninstantiable":
-					buf, err := testDataFS.ReadFile(testdataPath(c.Filename))
+					buf, err := fs.ReadFile(testDataFS, testdataPath(c.Filename))
 					require.NoError(t, err, msg)
 					_, err = r.InstantiateWithConfig(ctx, buf, wazero.NewModuleConfig())
 					if c.Text == "out of bounds table access" {

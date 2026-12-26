@@ -496,6 +496,10 @@ func testHostFunctionContextParameter(t *testing.T, r wazero.Runtime) {
 
 // testHostFunctionNumericParameter ensures numeric parameters aren't corrupted
 func testHostFunctionNumericParameter(t *testing.T, r wazero.Runtime) {
+	testHostFunctionNumericTypes(t, r, true)
+}
+
+func testHostFunctionNumericTypes(t *testing.T, r wazero.Runtime, floats bool) {
 	importedName := t.Name() + "-imported"
 	importingName := t.Name() + "-importing"
 
@@ -563,6 +567,9 @@ func testHostFunctionNumericParameter(t *testing.T, r wazero.Runtime) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			if !floats && (test.vt == f32 || test.vt == f64) {
+				t.Skip("GoEngine v0.1: floating-point guest signature")
+			}
 			imported, err := r.NewHostModuleBuilder(importedName).
 				NewFunctionBuilder().WithFunc(fns[test.name]).Export("return_input").
 				Instantiate(testCtx)
