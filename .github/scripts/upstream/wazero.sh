@@ -24,6 +24,7 @@ case "$suite" in
     # The host needs CGO for plugins. A wasip1/wasm guest needs Go's
     # non-cgo implementations (including os/user) during cross-compilation.
     CGO_ENABLED=0 make -C "$stdlib" build.gowasip1 SHELL='/bin/bash -e' 2>&1 | tee "$report/build.log"
+    sha256sum "$stdlib"/testdata/go/*.test >"$report/modules.sha256"
     bench='^BenchmarkWasip1$'
     ;;
   zig)
@@ -42,6 +43,7 @@ case "$suite" in
       tar -xzf binaryen.tar.gz --strip-components=1 -C binaryen
     )
     PATH="$tools/zig:$tools/binaryen/bin:$PATH" make -C "$stdlib" build.zig zigroot="$tools/src"
+    sha256sum "$stdlib"/testdata/zig/*.wasm >"$report/modules.sha256"
     bench='^BenchmarkZig$'
     ;;
   libsodium)
@@ -51,6 +53,7 @@ case "$suite" in
     fetch "https://codeload.github.com/jedisct1/webassembly-benchmarks/tar.gz/$rev" "$archive" \
       3832487f78806580fb79fec0acb18ddb99e7761d732a0a3ab5acd8e3a5c3361c
     tar -xzf "$archive" --strip-components=3 -C "$sodium/testdata" --wildcards '*/2022-12/wasm/*.wasm'
+    sha256sum "$sodium"/testdata/*.wasm >"$report/modules.sha256"
     ;;
   *) echo "unknown suite $suite" >&2; exit 1 ;;
 esac
@@ -59,10 +62,13 @@ go test -count=1 -list "$bench" "${packages[@]}" | grep '^Benchmark' >"$report/e
 go test -count=1 -timeout=40m -p=1 -run '^$' -bench "$bench" -benchmem \
   -benchtime="$duration" "${packages[@]}" 2>&1 | tee "$report/bench.log"
 
-# The same five WASI benchmark bodies, with GoEngine selected explicitly.
+# Keep the five WASI wrappers alongside equivalent proxy and guest workloads.
 if [[ $suite == wazero ]]; then
   echo BenchmarkGoEngineWASI >>"$report/expected.txt"
+  echo BenchmarkWASIGuest >>"$report/expected.txt"
   go test -count=1 -tags=wazero_goengine -timeout=15m -run '^$' \
-    -bench '^BenchmarkGoEngineWASI$' -benchmem -benchtime="$duration" \
+    -bench '^(BenchmarkGoEngineWASI|BenchmarkWASIGuest)$' -benchmem -benchtime="$duration" \
     ./imports/wasi_snapshot_preview1 2>&1 | tee -a "$report/bench.log"
+else
+  python3 "$(dirname "$0")/probe.py" "$suite" "$report"
 fi

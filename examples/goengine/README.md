@@ -78,3 +78,20 @@ interpreter, wazevo and GoEngine in that order. Warm benchmarks used 500 ms
 per case. Long-loop ranges overlap at 5.00–6.09 µs for wazevo and 5.30–7.05 µs
 for GoEngine. This input shows similar long-loop times and a substantial
 compilation penalty. It does not establish a general speed advantage.
+
+## Compiler and plugin lifecycle
+
+From the root, run `python3 examples/goengine/measure_builds.py RESULTS --scale`.
+This builds a test binary once and excludes a warmup process. Each of the
+eight fresh processes compiles and executes factorial, a different MoonBit
+module and the same MoonBit bytes again, closing and recreating the runtime
+between inputs. The tests verify the number of actual commands, loader calls
+and the guest results. Each CSV row records the tested revision and input hash.
+
+For a paired comparison add `--baseline PATH_TO_V0_1_1_CHECKOUT`. Use clean
+worktrees. Runs alternate order, with the same Go tools and shared warm build
+cache. First result includes compilation. Missing stage times mean the tool
+was never started. Host and largest child peak RSS are cumulative per process
+on Linux, measured in KiB. Do not add the two peaks. The optional 12 scale
+cases exercise compilation and rejection in separate processes. They do not
+measure execution of the enlarged modules.

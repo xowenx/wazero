@@ -108,7 +108,14 @@ jobs:
         run: >
           go vet -tags=wazero_goengine . ./internal/engine/goengine ./imports/wasi_snapshot_preview1
           ./internal/integration_test/engine ./internal/integration_test/bench
+          ./internal/integration_test/fuzzcases ./internal/testing/nodiff
           ./internal/integration_test/spectest ./examples/goengine ./.github/scripts/upstream
+      - name: Check coverage and drift reporting
+        run: python3 -B -m unittest discover -s .github/scripts/upstream
+      - name: Inspect spec commands, fuzz binaries, DWARF and TinyGo inputs
+        run: |
+          go vet -tags=wazero_goengine,wazero_goengine_probe ./internal/engine/goengine
+          python3 .github/scripts/upstream/probe.py tests "$RUNNER_TEMP/goengine-tests"
       - name: Run the full tagged suite including differential and spec tests
         run: |
           umask 022
@@ -140,6 +147,9 @@ jobs:
           sh examples/goengine/measure.sh 2>&1 | tee "$report/measure.log"
           python3 .github/scripts/goengine_report.py "$report"
           cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure compiler lifecycle and bounded scale cases
+        if: inputs.full
+        run: python3 examples/goengine/measure_builds.py "$RUNNER_TEMP/goengine" --scale >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve benchmark output even on measurement failure
         if: "!cancelled() && steps.measure.outcome != 'skipped'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -201,6 +211,10 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
       - name: Verify and install the pinned MoonBit SDK and core
         id: sdk
         run: |
@@ -225,9 +239,11 @@ jobs:
           log="$RUNNER_TEMP/core/bench.log"
           moon bench --frozen --release --target "$TARGET" -j 4 > "$log" 2>&1 || { tail -100 "$log"; exit 1; }
           tail -1 "$log"
-      - name: Check the MoonBit host interface required by every generated driver
+      - name: Verify V8 imports and GoEngine blockers for every generated driver
         if: "!cancelled() && steps.sdk.outcome == 'success'"
-        run: node .github/scripts/upstream/drivers.mjs "$TARGET" "$CI_MODE" > "$RUNNER_TEMP/core/drivers.tsv"
+        run: |
+          node .github/scripts/upstream/drivers.mjs "$TARGET" "$CI_MODE" > "$RUNNER_TEMP/core/drivers.tsv"
+          python3 .github/scripts/upstream/probe.py core "$RUNNER_TEMP/core" "$TARGET" "$CI_MODE"
       - name: Summarize upstream test and benchmark counts
         if: "!cancelled() && steps.sdk.outcome == 'success'"
         run: python3 .github/scripts/upstream/report.py core "$RUNNER_TEMP/core" "$TARGET" "$CI_MODE" >> "$GITHUB_STEP_SUMMARY"
@@ -257,6 +273,8 @@ jobs:
       - name: Build all seven upstream programs for both targets
         id: build
         run: bash .github/scripts/upstream/programs.sh "$RUNNER_TEMP/programs"
+      - name: Probe the original and smoke modules against their own digests
+        run: python3 .github/scripts/upstream/probe.py programs "$RUNNER_TEMP/programs"
       - name: Compile the originals and run the smoke inputs on V8
         run: |
           report="$RUNNER_TEMP/programs"
@@ -268,6 +286,8 @@ jobs:
           out="$MOONBIT_PROGRAMS/smoke"
           go test -json -count=1 -timeout=10m -tags=wazero_goengine -run '^TestMoonBitPrograms$' \
             ./.github/scripts/upstream > "$out/tests.jsonl" || { tail -100 "$out/tests.jsonl"; exit 1; }
+          (cd "$MOONBIT_PROGRAMS" && sha256sum --check --quiet --strict modules.sha256)
+          (cd "$out" && sha256sum --check --quiet --strict modules.sha256)
           python3 .github/scripts/upstream/report.py smoke "$out" >> "$GITHUB_STEP_SUMMARY"
       - name: Measure full inputs on V8
         if: "inputs.full && !cancelled() && steps.build.outcome == 'success'"
@@ -280,6 +300,7 @@ jobs:
           export MOONBIT_PROGRAMS="$RUNNER_TEMP/programs"
           go test -count=1 -timeout=90m -tags=wazero_goengine -v -run '^$' -bench . -benchtime=1x -benchmem \
             ./.github/scripts/upstream 2>&1 | tee "$MOONBIT_PROGRAMS/bench.log"
+          (cd "$MOONBIT_PROGRAMS" && sha256sum --check --quiet --strict modules.sha256)
           python3 .github/scripts/upstream/report.py programs "$MOONBIT_PROGRAMS" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve module fingerprints and per-engine measurements
         if: "!cancelled()"
@@ -289,6 +310,7 @@ jobs:
           path: |
             ${{ runner.temp }}/programs/*.log
             ${{ runner.temp }}/programs/*.csv
+            ${{ runner.temp }}/programs/probe-raw.jsonl
             ${{ runner.temp }}/programs/*.md
             ${{ runner.temp }}/programs/modules.sha256
             ${{ runner.temp }}/programs/smoke/*.*

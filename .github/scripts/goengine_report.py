@@ -1,6 +1,7 @@
 """Convert the MoonBit benchmark log to a CSV and a GitHub job summary."""
 
 import csv
+import hashlib
 import os
 import re
 import subprocess
@@ -87,13 +88,45 @@ def summarize(rows):
     return "\n".join(lines) + "\n"
 
 
+def verified_inputs(log):
+    fixtures = Path(__file__).resolve().parents[2] / "examples/goengine/testdata"
+    values = {p: hashlib.sha256((fixtures / p).read_bytes()).hexdigest()
+              for p in ("limit.wasm", "limit.mvp.wasm")}
+    expected = {(trial, engine, name) for trial in TRIALS for engine in ENGINES for name in values}
+    trial = engine = None
+    for line in log.splitlines():
+        if line.startswith("Trial "):
+            trial, engine = int(line.split()[1]), None
+        if line.startswith("=== RUN   TestGoEngineMoonBit/"):
+            engine = line.split("/")[-1].strip()
+        if match := re.search(r" input=(\S+) sha256=(\w+) phase=(\w+)(?: diagnostic=(.*))?$", line):
+            name, digest, phase, diagnostic = match.groups()
+            key = trial, engine, name
+            if key not in expected or digest != values[name]:
+                raise ValueError(f"Unexpected or duplicate fixture {key} {digest}")
+            expected.remove(key)
+            blocked = name == "limit.wasm" and engine == "goengine"
+            if (phase, bool(diagnostic)) != (("lower", True) if blocked else ("execute", False)):
+                raise ValueError(f"Unexpected result {line}")
+            yield [trial, engine, name, digest, phase, diagnostic]
+    if expected:
+        raise ValueError(f"Missing fixture results: {sorted(expected)}")
+
+
 def main(directory):
-    rows = parse((directory / "measure.log").read_text(encoding="utf-8"))
+    log = (directory / "measure.log").read_text(encoding="utf-8")
+    rows = parse(log)
+    with (directory / "inputs.csv").open("w", newline="", encoding="utf-8") as out:
+        writer = csv.writer(out, lineterminator="\n")
+        writer.writerow(["trial", "engine", "input", "sha256", "phase", "diagnostic"])
+        writer.writerows(verified_inputs(log))
     with (directory / "measurements.csv").open("w", newline="", encoding="utf-8") as out:
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(FIELDS)
         writer.writerows(rows)
     summary = summarize(rows)
+    summary += ("\nTimings use limit.mvp.wasm. The original limit.wasm is checked separately. "
+                "GoEngine rejects memory.fill during lowering. See inputs.csv for both fingerprints and results.\n")
     if os.environ.get("GITHUB_ACTIONS") == "true":
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         summary += f"\nTested commit: `{revision}`\n"

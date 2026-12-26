@@ -3,6 +3,7 @@
 package wazero_test
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"testing"
 	"time"
@@ -44,12 +45,14 @@ func TestGoEngineMoonBit(t *testing.T) {
 			fresh, err := r.InstantiateModule(ctx, compiled, wazero.NewModuleConfig().WithName("fresh"))
 			require.NoError(t, err)
 			checkAccount(t, fresh)
+			t.Logf("input=limit.mvp.wasm sha256=%x phase=execute", sha256.Sum256(moonBitMVP))
 
 			original, err := r.CompileModule(ctx, moonBitOriginal)
 			if engine.name == "goengine" {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), "goengine")
 				require.Contains(t, err.Error(), "memory.fill")
+				t.Logf("input=limit.wasm sha256=%x phase=lower diagnostic=%s", sha256.Sum256(moonBitOriginal), err)
 				return
 			}
 			require.NoError(t, err)
@@ -57,6 +60,7 @@ func TestGoEngineMoonBit(t *testing.T) {
 			m, err = r.InstantiateModule(ctx, original, wazero.NewModuleConfig())
 			require.NoError(t, err)
 			checkAccount(t, m)
+			t.Logf("input=limit.wasm sha256=%x phase=execute", sha256.Sum256(moonBitOriginal))
 		})
 	}
 }

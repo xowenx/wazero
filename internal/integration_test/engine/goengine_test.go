@@ -68,6 +68,9 @@ func TestGoEngineUpstream(t *testing.T) {
 		t.Run(group.name, func(t *testing.T) {
 			for name, tc := range group.cases {
 				t.Run(name, func(t *testing.T) {
+					// Some table keys contain slashes. Report their boundary explicitly
+					// so CI can distinguish cases from nested assertions.
+					t.Logf("GOENGINE_CASE %s", name)
 					if reason, skip := blocked[name]; skip {
 						t.Skip("GoEngine v0.1: " + reason)
 					}

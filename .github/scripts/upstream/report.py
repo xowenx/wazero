@@ -6,8 +6,10 @@ import os
 import re
 import subprocess
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
+
+import inventory
 
 
 def expect(condition, message):
@@ -17,8 +19,8 @@ def expect(condition, message):
 
 def unit_tests(out):
     """Stream go test -json. Keep case results and reasons without printing every assertion."""
-    specs, instantiated, last = {}, set(), {}
-    totals = Counter()
+    specs, instances, last = {}, Counter(), {}
+    totals, cases, engine_cases = Counter(), {}, {}
     with (out / "tests.csv").open("w", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["package", "test", "status", "detail"])
@@ -30,6 +32,9 @@ def unit_tests(out):
             key = (package, test)
             if action in ("output", "build-output"):
                 text = event.get("Output", "").strip()
+                if test.startswith("TestGoEngineUpstream/") and "GOENGINE_CASE " in text:
+                    expect(test not in engine_cases, f"duplicate Engine case {test}")
+                    engine_cases[test] = text.split("GOENGINE_CASE ", 1)[1]
                 if text and not text.startswith(("===", "---")):
                     last[key] = text
                 if not test or action == "build-output":
@@ -41,8 +46,11 @@ def unit_tests(out):
             writer.writerow([package, test, action, "" if action == "pass" else detail])
             if action == "fail":
                 print(package, test, detail, file=sys.stderr)
-            if "/" not in test:
-                totals[action] += 1
+            level = "top" if "/" not in test else "child"
+            totals[level, action] += 1
+            if test.startswith(("TestGoEngineUpstream/", "TestGoEngineBenchmarkInputs/",
+                                "TestGoEngineFuzzCases/", "TestGoEngine2078ListenerBlocker")):
+                cases[test] = action, detail
             parts = test.split("/")
             if parts[0] in ("TestGoEngineCoreV1", "TestGoEngineCoreV2"):
                 depth = 2
@@ -51,20 +59,108 @@ def unit_tests(out):
             else:
                 continue
             if len(parts) == depth:
-                specs[test] = action
+                specs[test] = action, detail
             if len(parts) == depth + 2 and parts[depth] == "module" and action == "pass":
-                instantiated.add("/".join(parts[:depth]))
-    expected = len(list(Path("internal/integration_test/spectest").glob("*/testdata/*.json")))
-    expect(len(specs) == expected > 0, f"{len(specs)} of {expected} GoEngine scripts accounted for")
-    passed = {name for name, result in specs.items() if result == "pass"}
-    counts = Counter(specs.values())
-    return (
-        f"## Tagged Go tests\n\nTop-level tests: {totals['pass']} passed, {totals['skip']} skipped, "
-        f"{totals['fail']} failed. See tests.csv for subtests and skip reasons.\n\n"
-        f"GoEngine spec scripts: {len(specs)} total, {len(passed & instantiated)} passed with "
-        f"module instantiation, {len(passed - instantiated)} passed without a module command, "
-        f"{counts['skip']} skipped, {counts['fail']} failed. A script can contain multiple assertions.\n"
-    )
+                instances["/".join(parts[:depth])] += 1
+    inventory.verify("tests", out / "tests.csv")
+    lines = ["## Tagged Go tests", "",
+             "| Level | Passed | Skipped | Failed |", "| --- | ---: | ---: | ---: |"]
+    for level in ("top", "child"):
+        lines.append(f"| {level} | {totals[level, 'pass']} | {totals[level, 'skip']} | {totals[level, 'fail']} |")
+    lines.extend(["", "### GoEngine · stateful scripts and upstream cases", ""])
+    lines.extend(coverage(out, specs, instances, cases, engine_cases))
+    return "\n".join(lines) + "\n"
+
+
+def coverage(out, specs, instances, cases, engine_cases):
+    root = Path("internal/integration_test/spectest")
+    files = {(p.parent.parent.name, p.stem): p for p in root.glob("*/testdata/*.json")}
+    counts = Counter()
+    dependencies, milestones = defaultdict(set), defaultdict(set)
+    with (out / "probes.csv").open() as handle:
+        for row in csv.DictReader(handle):
+            if row["suite"] == "spec":
+                script = (row["target"], row["script"])
+                if row["dependencies"]:
+                    dependencies[script].update(row["dependencies"].split("|"))
+                    milestones[script].add(row["target_milestone"])
+    with (out / "coverage.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["suite", "engine", "target", "case", "status", "instantiated",
+                         "module_commands", "detail", "known_dependencies", "review_milestone"])
+        for key, (result, detail) in sorted(specs.items()):
+            parts = key.split("/")
+            target = parts[1] if len(parts) == 3 else parts[0][-2:].lower()
+            case = parts[-1].removesuffix(".wast")
+            script = files.pop((target, case))
+            cmds = json.loads(script.read_text())["commands"]
+            total = sum(c["type"] == "module" and c["filename"].endswith(".wasm") for c in cmds)
+            executed = instances[key]
+            if result == "pass":
+                expect(total == executed, f"{key} instantiated {executed} of {total}")
+                status = "instantiated" if executed else "negative-only"
+            else:
+                expect(executed == 0, f"unexpected partial script {key}")
+                status = "text-only" if "text-only" in detail else "checked blocker"
+            counts["spec", status] += 1
+            counts["spec", "commands"] += total
+            deps = dependencies[target, case]
+            review = ""
+            if status == "text-only":
+                deps.add("WAT")
+                review = "v1.0"
+            elif status == "checked blocker":
+                expect(deps, f"missing script blocker: {key}")
+                review = max(milestones[target, case])
+            writer.writerow(["spec", "goengine", target, case, status, executed, total,
+                             detail if result == "skip" else "", "|".join(sorted(deps)), review])
+        expect(not files, f"missing scripts: {sorted(files)}")
+        expect(len(engine_cases) == 51 and engine_cases.keys() <= cases.keys(),
+               f"review upstream Engine cases: {len(engine_cases)} results")
+        for key, (result, detail) in sorted(cases.items()):
+            parts = key.split("/")
+            status = "pass" if result == "pass" else "disabled"
+            info = detail if result == "skip" else ""
+            if key in engine_cases:
+                suite, target = "engine", parts[1]
+                if result == "pass" and any(k.startswith(key + "/") and k not in engine_cases and r == "skip"
+                                            for k, (r, _) in cases.items()):
+                    status, info = "partial", "see child skips in tests.csv"
+            elif parts[0] == "TestGoEngineFuzzCases" and len(parts) == 2:
+                suite, target = "fuzz", "Core V2"
+            elif key == "TestGoEngine2078ListenerBlocker":
+                suite, target = "fuzz", "nodiff"
+                status, info = "checked blocker", "2078 requires function listeners"
+            elif parts[0] == "TestGoEngineBenchmarkInputs":
+                suite, target, status = "benchmark-input", "Core V2", "checked blocker"
+            else:
+                continue
+            counts[suite, status] += 1
+            name = engine_cases.get(key, "2078" if target == "nodiff" else parts[-1])
+            review = ""
+            if status != "pass":
+                review = "v0.5"
+                if name == "module memory":
+                    review = "v0.3"
+                elif suite == "benchmark-input" or status == "partial" or name in {
+                    "lookup function", "close table importing module", "close table exporting module",
+                    "user-defined primitive in host func",
+                }:
+                    review = "v0.4"
+            writer.writerow([suite, "goengine", target, name, status, "", "", info, "", review])
+    return [
+        f"- {len(specs)} scripts. {counts['spec', 'instantiated']} with module instantiation, "
+        f"{counts['spec', 'negative-only']} contained only negative cases, "
+        f"{counts['spec', 'checked blocker']} checked compile blockers, "
+        f"{counts['spec', 'text-only']} text-only.",
+        f"- {sum(instances.values())}/{counts['spec', 'commands']} module commands instantiated in stateful scripts. "
+        "Independent front-end probes in probes.csv have a different denominator.",
+        f"- Upstream Engine cases: {counts['engine', 'pass']} complete, {counts['engine', 'partial']} partial, "
+        f"{counts['engine', 'disabled']} disabled.",
+        f"- Fuzz cases: {counts['fuzz', 'pass']} cases replayed with upstream assertions, "
+        f"{counts['fuzz', 'checked blocker']} checked listener blocker. "
+        "See coverage.csv for execution status and tests.csv for individual assertions.",
+    ]
 
 
 def moonbit(out, target, mode="full"):
@@ -81,6 +177,10 @@ def moonbit(out, target, mode="full"):
         counts = Counter({k.strip(): int(v) for k, v in re.findall(r"([\w ]+): (\d+)", matches[0])})
         total = counts.pop("Total tests")
         expect(counts["passed"] > 0 and not counts["failed"] and total == sum(counts.values()), matches[0])
+        baseline = {("wasm", "test"): (10286, 10271, 15, 0), ("wasm-gc", "test"): (9875, 9642, 15, 218),
+                    ("wasm", "bench"): (840, 840, 0, 0), ("wasm-gc", "bench"): (831, 831, 0, 0)}
+        expect((total, counts["passed"], counts["skipped"], counts["unsupported"]) == baseline[target, kind],
+               f"review MoonBit core {target}/{kind} result: {matches[0]}")
         rows.append(f"| {kind} | {total} | {counts['passed']} | {counts['skipped']} | "
                     f"{counts['unsupported']} | {counts['failed']} |")
     scope = "Tests and benchmarks" if mode == "full" else "Tests only (benchmarks run in full CI)"
@@ -117,6 +217,7 @@ def benchmarks(out, suite):
         writer.writerow(["benchmark", "status", "iterations", "ns/op", "B/op", "allocs/op", "detail"])
         for name, row in rows.items():
             writer.writerow([name, *row])
+    inventory.verify(suite, out / "benchmarks.csv")
     if suite == "programs":
         return programs(out, rows)
     expected = set((out / "expected.txt").read_text().splitlines())
@@ -150,7 +251,9 @@ def reference(out, smoke=False):
     for line in (out / "node.log").read_text().splitlines():
         if line.endswith(" COMPILED"):
             target, file, _ = line.split()
-            compiled.add(f"{target}/{Path(file).stem}")
+            name = f"{target}/{Path(file).stem}"
+            expect(name not in compiled, f"duplicate V8 compile: {name}")
+            compiled.add(name)
         elif " PASS " in line:
             target, file, _, ms, _ = line.split()
             name = f"{target}/{Path(file).stem}"
@@ -190,8 +293,14 @@ def smoke_tests(out):
              "Skips require a matching compiler error. See smoke/tests.csv for each case.", "",
              "| Check | Passed | Skipped |", "| --- | ---: | ---: |"]
     for phase, label in (("compile", "Original inputs · compile"), ("smoke", "Smoke inputs · run")):
-        counts = Counter(v for k, v in rows.items() if k.endswith("/" + phase))
-        lines.append(f"| {label} | {counts['pass']} | {counts['skip']} |")
+        # Match each phase independently to the reviewed full-input statuses.
+        inventory.verify_rows("programs", (
+            {"benchmark": "BenchmarkMoonBitPrograms/" + name.rsplit("/", 1)[0],
+             "status": result, "detail": details.get(name, "")}
+            for name, result in rows.items() if name.endswith("/" + phase)))
+        for engine in ENGINES:
+            counts = Counter(v for k, v in rows.items() if k.startswith(engine + "/") and k.endswith("/" + phase))
+            lines.append(f"| {label} · {engine} | {counts['pass']} | {counts['skip']} |")
     return "\n".join(lines) + "\n"
 
 
@@ -212,6 +321,10 @@ def programs(out, rows):
             status, _, ns, *_ = rows[f"BenchmarkMoonBitPrograms/{engine}/{name}"]
             cells.append(f"{float(ns) / 1e6:.3f}" if status == "pass" else "skip")
         lines.append("| " + " | ".join(cells) + " |")
+    lines.append("")
+    for engine in ENGINES:
+        passed = sum(rows[f"BenchmarkMoonBitPrograms/{engine}/{name}"][0] == "pass" for name in ref)
+        lines.append(f"- {engine}: {passed}/{len(ref)} executed, {len(ref)-passed} checked blockers")
     return "\n".join(lines) + "\n"
 
 
