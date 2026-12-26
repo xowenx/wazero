@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"plugin"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 
@@ -126,11 +127,27 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 		return nil, fmt.Errorf("goengine: compiler overlay: %w", err)
 	}
 	compiler := filepath.Join(dir, "compile")
-	if _, err = run("build compiler", "go", "build", "-pgo=off", "-overlay=overlay.json", "-o", compiler, "cmd/compile"); err != nil {
+	if _, err = run("build compiler", "go", "build", "-pgo=off", "-ldflags=-s -w", "-overlay=overlay.json", "-o", compiler, "cmd/compile"); err != nil {
 		return nil, err
 	}
-	cfg, err := run("locate plugin dependencies", "go", "list", "-export", "-deps", "-buildmode=plugin",
-		"-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}", "math/bits", "runtime", "runtime/cgo")
+	// Plugins and the host must agree on shared packages and instrumentation.
+	list := []string{"list", "-export", "-deps", "-buildmode=plugin", "-f", "{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}"}
+	packages := []string{"math/bits", "runtime", "runtime/cgo"}
+	tools := []string{"-installsuffix", "dynlink"}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, opt := range info.Settings {
+			switch {
+			case opt.Key == "-race" && opt.Value == "true":
+				list = append(list, "-race")
+				packages = append(packages, "runtime/race")
+				tools = []string{"-installsuffix", "race_dynlink", "-race"}
+			case opt.Key == "-trimpath" && opt.Value == "true":
+				list = append(list, "-trimpath")
+			}
+		}
+	}
+	list = append(list, packages...)
+	cfg, err := run("locate plugin dependencies", "go", list...)
 	if err != nil {
 		return nil, err
 	}
@@ -141,15 +158,15 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 			return nil, fmt.Errorf("goengine: write %s: %w", name, err)
 		}
 	}
-	if _, err = run("compile IR", compiler, "-o", "guest.a", "-p", pkg, "-lang=go1.27",
-		"-complete", "-installsuffix", "dynlink", "-goversion", compilerVersion,
-		"-dynlink", "-importcfg", "deps.cfg", "-pack", "guest.go"); err != nil {
+	compile := append(tools, "-o", "guest.a", "-p", pkg, "-lang=go1.27", "-complete", "-goversion", compilerVersion,
+		"-dynlink", "-importcfg", "deps.cfg", "-pack", "guest.go")
+	if _, err = run("compile IR", compiler, compile...); err != nil {
 		return nil, err
 	}
 	lib := filepath.Join(dir, "guest.so")
-	if _, err = run("link plugin", filepath.Join(tool.GOTOOLDIR, "link"), "-o", lib,
-		"-importcfg", "deps.cfg", "-installsuffix", "dynlink", "-pluginpath", pkg,
-		"-buildmode=plugin", "-w", "-extld=gcc", "guest.a"); err != nil {
+	link := append(tools, "-o", lib, "-importcfg", "deps.cfg", "-pluginpath", pkg,
+		"-buildmode=plugin", "-w", "-extld=gcc", "guest.a")
+	if _, err = run("link plugin", filepath.Join(tool.GOTOOLDIR, "link"), link...); err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {

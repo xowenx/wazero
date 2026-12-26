@@ -49,7 +49,7 @@ func TestGoEngineMoonBit(t *testing.T) {
 			if engine.name == "goengine" {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), "goengine")
-				require.Contains(t, err.Error(), "0xfc")
+				require.Contains(t, err.Error(), "memory.fill")
 				return
 			}
 			require.NoError(t, err)

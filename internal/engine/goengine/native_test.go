@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"reflect"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/tetratelabs/wazero/internal/wasm"
@@ -74,5 +76,58 @@ func TestCompileNativeErrors(t *testing.T) {
 		if _, err := compileNative(t.Context(), plans); err == nil || !strings.Contains(err.Error(), "goengine: locate toolchain") {
 			t.Fatalf("missing Go tool: %v", err)
 		}
+	}
+}
+
+func TestNativeCompileConcurrent(t *testing.T) {
+	// All callers of a given package path must observe the same plugin.
+	plans := []functionPlan{{Results: 1, Slots: 1, Code: []instruction{
+		{Op: wasm.OpcodeI64Const, Imm: 0xfedcba9876543210},
+	}}}
+	ctx := t.Context()
+	start := make(chan struct{})
+	entries := make([]uintptr, 12)
+	var wg sync.WaitGroup
+	for i := range entries {
+		wg.Go(func() {
+			<-start
+			fs, err := compileNative(ctx, plans)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			entries[i] = reflect.ValueOf(fs[0]).Pointer()
+			frame := []uint64{0}
+			fs[0](frame, nil)
+			if frame[0] != plans[0].Code[0].Imm {
+				t.Errorf("got %#x", frame[0])
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, entry := range entries {
+		if entry == 0 || entry != entries[0] {
+			t.Fatalf("caller %d got a different entry", i)
+		}
+	}
+	// The process keeps loaded text even after a runtime has closed.
+	t.Setenv("PATH", t.TempDir())
+	if _, err := compileNative(ctx, plans); err != nil {
+		t.Fatalf("reopened loaded plugin: %v", err)
+	}
+}
+
+func TestNativeCompilerIsolation(t *testing.T) {
+	// Inject a deliberately invalid internal plan after the lowering boundary.
+	// Even a compiler fatal error should only terminate the private worker.
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	_, err := compileNative(t.Context(), []functionPlan{{Code: []instruction{{Op: 0xff}}}})
+	if err == nil || !strings.Contains(err.Error(), "goengine: compile IR") {
+		t.Fatalf("bad plan: %v", err)
+	}
+	if files, err := os.ReadDir(tmp); err != nil || len(files) > 0 {
+		t.Fatalf("compiler left files %v, %v", files, err)
 	}
 }
