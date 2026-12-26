@@ -1,0 +1,32 @@
+line,directive,v02,vector_or_reason
+3,module,deferred,packed fields + float + abstract refs
+15,assert_malformed,source-only,WAT parser
+25,module,deferred,recursive group
+36,assert_invalid,required,invalid-36.wasm
+40,assert_invalid,required,invalid-40.wasm
+48,module,deferred,float fields
+58,assert_invalid,required,invalid-58.wasm
+70,module,deferred,float fields + non-null initializer + struct.new_default
+122,assert_return,deferred,float fields + non-null initializer + struct.new_default
+124,assert_return,deferred,float fields + non-null initializer + struct.new_default
+125,assert_return,deferred,float fields + non-null initializer + struct.new_default
+126,assert_return,deferred,float fields + non-null initializer + struct.new_default
+127,assert_return,deferred,float fields + non-null initializer + struct.new_default
+129,assert_return,deferred,float fields + non-null initializer + struct.new_default
+130,assert_return,deferred,float fields + non-null initializer + struct.new_default
+132,assert_invalid,required,invalid-132.wasm
+142,assert_malformed,source-only,WAT parser
+153,module,required,nulls.wasm
+163,assert_trap,required,nulls.wasm
+164,assert_trap,required,nulls.wasm
+168,module,deferred,packed fields + exported references
+227,assert_return,deferred,packed fields + exported references
+228,assert_return,deferred,packed fields + exported references
+229,assert_return,deferred,packed fields + exported references
+230,assert_return,deferred,packed fields + exported references
+231,assert_return,deferred,packed fields + exported references
+232,assert_return,deferred,packed fields + exported references
+233,assert_return,deferred,packed fields + exported references
+234,assert_return,deferred,packed fields + exported references
+236,assert_return,deferred,packed fields + exported references
+237,assert_return,deferred,packed fields + exported references

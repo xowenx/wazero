@@ -1,0 +1,32 @@
+file	bytes	stage	diagnostic
+A.wasm	121	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+B.wasm	125	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+C.wasm	125	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+cell.wasm	230	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+equiv.wasm	51	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+flow.wasm	147	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+graph.wasm	290	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+i31.wasm	40	validate	invalid function[0] export["run"]: invalid instruction 0xfb
+index64.wasm	245	decode	section type: read 64-th type: invalid byte: 0x5f != 0x60
+invalid/bad-field.wasm	47	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/bad-mutable-bit.wasm	121	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/function-as-struct.wasm	47	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/immutable-set.wasm	230	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/layout-mismatch.wasm	51	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/missing-type.wasm	47	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/nullable-argument.wasm	121	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/struct-as-func.wasm	121	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/truncated-binary.wasm	120	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/truncated-field.wasm	51	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/truncated-subopcode.wasm	46	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/wrong-initializer.wasm	47	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+invalid/wrong-null-kind.wasm	230	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/array.wasm	45	decode	section type: read 0-th type: invalid byte: 0x5e != 0x60
+unsupported/dead-i31.wasm	41	validate	invalid function[0] export["run"]: invalid instruction 0xfb
+unsupported/export-ref.wasm	44	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/global-ref.wasm	33	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/import-ref.wasm	36	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/packed.wasm	47	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/self-ref.wasm	41	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
+unsupported/sub.wasm	49	decode	section type: read 0-th type: invalid byte: 0x50 != 0x60
+unwind.wasm	208	decode	section type: read 0-th type: invalid byte: 0x5f != 0x60
