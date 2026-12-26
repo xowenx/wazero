@@ -206,6 +206,7 @@ const (
 	engineKindAuto engineKind = iota - 1
 	engineKindCompiler
 	engineKindInterpreter
+	engineKindGoCompiler // Reserved for the opt-in GoEngine.
 	engineKindCount
 )
 
