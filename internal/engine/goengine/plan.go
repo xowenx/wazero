@@ -40,3 +40,10 @@ const (
 // address, followed by the value for stores. Results overwrite the slot.
 // Poll and trap callbacks have no operands.
 type nativeFunc = func([]uint64, func(uint32, uint64, uint32))
+
+// compilerInput is the data-only protocol to the private compiler process.
+// Names come from wazero's opcode table, never from the guest's name section.
+type compilerInput struct {
+	Names     [256]string
+	Functions []functionPlan
+}
