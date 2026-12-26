@@ -152,8 +152,14 @@ func setupHostCallBench(requireNoError func(error)) *wasm.ModuleInstance {
 	}).Export("go-reflect").Instantiate(ctx)
 	requireNoError(err)
 
-	// Build the importing module.
-	importingModuleBin := binaryencoding.EncodeModule(&wasm.Module{
+	importing, err := r.Instantiate(ctx, hostCallModuleBinary())
+	requireNoError(err)
+	return importing.(*wasm.ModuleInstance)
+}
+
+func hostCallModuleBinary() []byte {
+	const i32, f32 = api.ValueTypeI32, api.ValueTypeF32
+	return binaryencoding.EncodeModule(&wasm.Module{
 		TypeSection: []wasm.FunctionType{{
 			Params:  []wasm.ValueType{wasm.ValueType(i32)},
 			Results: []wasm.ValueType{wasm.ValueType(f32)},
@@ -178,8 +184,4 @@ func setupHostCallBench(requireNoError func(error)) *wasm.ModuleInstance {
 		},
 		MemorySection: &wasm.Memory{Min: 1},
 	})
-
-	importing, err := r.Instantiate(ctx, importingModuleBin)
-	requireNoError(err)
-	return importing.(*wasm.ModuleInstance)
 }

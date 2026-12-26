@@ -25,7 +25,11 @@ var configArgsEnviron = wazero.NewModuleConfig().
 	WithEnv("eeeeeeeeee", "ffffffffffff")
 
 func Benchmark_ArgsEnviron(b *testing.B) {
-	r := wazero.NewRuntime(testCtx)
+	benchmarkArgsEnviron(b, wazero.NewRuntimeConfig())
+}
+
+func benchmarkArgsEnviron(b *testing.B, cfg wazero.RuntimeConfig) {
+	r := wazero.NewRuntimeWithConfig(testCtx, cfg)
 	defer r.Close(testCtx)
 
 	mod, err := instantiateProxyModule(r, configArgsEnviron)
@@ -66,7 +70,11 @@ func (money) Read(b []byte) (n int, err error) {
 }
 
 func Benchmark_fdRead(b *testing.B) {
-	r := wazero.NewRuntime(testCtx)
+	benchmarkFdRead(b, wazero.NewRuntimeConfig())
+}
+
+func benchmarkFdRead(b *testing.B, cfg wazero.RuntimeConfig) {
+	r := wazero.NewRuntimeWithConfig(testCtx, cfg)
 	defer r.Close(testCtx)
 
 	mod, err := instantiateProxyModule(r, wazero.NewModuleConfig().WithStdin(money{}))
@@ -125,6 +133,10 @@ func Benchmark_fdRead(b *testing.B) {
 var testdata embed.FS
 
 func Benchmark_fdReaddir(b *testing.B) {
+	benchmarkFdReaddir(b, wazero.NewRuntimeConfig())
+}
+
+func benchmarkFdReaddir(b *testing.B, cfg wazero.RuntimeConfig) {
 	embedFS, err := fs.Sub(testdata, "testdata")
 	if err != nil {
 		b.Fatal(err)
@@ -171,7 +183,7 @@ func Benchmark_fdReaddir(b *testing.B) {
 		bc := bb
 
 		b.Run(bc.name, func(b *testing.B) {
-			r := wazero.NewRuntime(testCtx)
+			r := wazero.NewRuntimeWithConfig(testCtx, cfg)
 			defer r.Close(testCtx)
 
 			fsConfig := wazero.NewFSConfig()
@@ -240,6 +252,10 @@ func Benchmark_fdReaddir(b *testing.B) {
 }
 
 func Benchmark_pathFilestat(b *testing.B) {
+	benchmarkPathFilestat(b, wazero.NewRuntimeConfig())
+}
+
+func benchmarkPathFilestat(b *testing.B, cfg wazero.RuntimeConfig) {
 	embedFS, err := fs.Sub(testdata, "testdata")
 	if err != nil {
 		b.Fatal(err)
@@ -292,7 +308,7 @@ func Benchmark_pathFilestat(b *testing.B) {
 		bc := bb
 
 		b.Run(bc.name, func(b *testing.B) {
-			r := wazero.NewRuntime(testCtx)
+			r := wazero.NewRuntimeWithConfig(testCtx, cfg)
 			defer r.Close(testCtx)
 
 			fsConfig := wazero.NewFSConfig()
@@ -315,7 +331,8 @@ func Benchmark_pathFilestat(b *testing.B) {
 				preopenFile, ok := fsc.LookupFile(sys.FdPreopen)
 				require.True(b, ok)
 				preopen := preopenFile.FS
-				fd, errno := fsc.OpenFile(preopen, "zig", experimentalsys.O_RDONLY, 0)
+				var errno experimentalsys.Errno
+				fd, errno = fsc.OpenFile(preopen, "zig", experimentalsys.O_RDONLY, 0)
 				if errno != 0 {
 					b.Fatal(errno)
 				}
@@ -367,7 +384,11 @@ func (f writerFunc) Write(buf []byte) (n int, err error) {
 }
 
 func Benchmark_fdWrite(b *testing.B) {
-	r := wazero.NewRuntime(testCtx)
+	benchmarkFdWrite(b, wazero.NewRuntimeConfig())
+}
+
+func benchmarkFdWrite(b *testing.B, cfg wazero.RuntimeConfig) {
+	r := wazero.NewRuntimeWithConfig(testCtx, cfg)
 	defer r.Close(testCtx)
 
 	mod, err := instantiateProxyModule(r, wazero.NewModuleConfig().
