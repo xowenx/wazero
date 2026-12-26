@@ -5,8 +5,10 @@ import { basename, join } from 'node:path'
 import assert from 'node:assert/strict'
 
 const target = process.argv[2]
+const mode = process.argv[3] ?? 'full'
+assert(['fast', 'full'].includes(mode), 'expected fast or full')
 console.log('kind\tdriver\tGoEngine\tmissing host interface')
-for (const kind of ['test', 'bench']) {
+for (const kind of mode === 'full' ? ['test', 'bench'] : ['test']) {
   const dir = join(process.env.MOON_HOME, 'lib/core/_build', target, 'release', kind)
   const files = readdirSync(dir, { recursive: true }).filter(
     file => file.endsWith('.wasm') && !basename(file).startsWith('.')

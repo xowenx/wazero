@@ -1,6 +1,12 @@
 name: GoEngine CI
 
 on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
+        description: Include the full benchmark matrix
   push:
     branches: ['goengine-*', 'goengine/**', main]
   pull_request:
@@ -10,10 +16,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: goengine-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: goengine-${{ inputs.full && 'full' || 'fast' }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.full }}
 
 env:
+  CI_MODE: ${{ inputs.full && 'full' || 'fast' }}
   GO_VERSION: '1.27.5'
   CGO_ENABLED: '1'
   GOTOOLCHAIN: local
@@ -25,13 +32,35 @@ defaults:
     shell: bash
 
 jobs:
+  source:
+    name: Identify the tested revision
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - id: revision
+        env:
+          # Called workflows inherit the caller's github.sha (main). In full
+          # runs, use the SHA GitHub resolved for this reusable workflow.
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          sha="$GITHUB_SHA"
+          if [[ $CI_MODE == full ]]; then
+            sha=$(jq -er '.workflow_sha' <<< "$JOB_CONTEXT")
+          fi
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]] || { echo 'Missing GoEngine revision'; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "GoEngine $CI_MODE · [$sha]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$sha)" >> "$GITHUB_STEP_SUMMARY"
+
   compatibility:
+    needs: source
     name: Default and CGO-disabled builds
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -55,12 +84,14 @@ jobs:
           go test -count=1 -short -timeout=15m -tags=wazero_goengine ./...
 
   goengine:
+    needs: source
     name: GoEngine, Core V2 and race checks
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -91,7 +122,7 @@ jobs:
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: goengine-tests-${{ github.sha }}-${{ github.run_attempt }}
+          name: goengine-tests-${{ needs.source.outputs.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/goengine-tests/
           if-no-files-found: error
           retention-days: 30
@@ -103,7 +134,6 @@ jobs:
       # Reuse the warm Go build cache. Do not gate on hosted-runner timings.
       - name: Measure five fresh processes and summarize medians
         id: measure
-        if: github.event_name == 'push'
         run: |
           report="$RUNNER_TEMP/goengine"
           mkdir -p "$report"
@@ -111,15 +141,17 @@ jobs:
           python3 .github/scripts/goengine_report.py "$report"
           cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve benchmark output even on measurement failure
-        if: always() && !cancelled() && github.event_name == 'push' && steps.measure.outcome != 'skipped'
+        if: "!cancelled() && steps.measure.outcome != 'skipped'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: goengine-${{ github.sha }}-${{ github.run_attempt }}
+          name: goengine-${{ needs.source.outputs.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/goengine/
           if-no-files-found: error
           retention-days: 30
 
   wazero-benchmarks:
+    if: inputs.full
+    needs: source
     name: wazero benchmarks / ${{ matrix.suite }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -132,6 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -147,12 +180,13 @@ jobs:
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: wazero-${{ matrix.suite }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: wazero-${{ matrix.suite }}-${{ needs.source.outputs.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/wazero/
           if-no-files-found: error
           retention-days: 30
 
   moonbit-core:
+    needs: source
     name: MoonBit core / ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -165,6 +199,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - name: Verify and install the pinned MoonBit SDK and core
         id: sdk
@@ -184,7 +219,7 @@ jobs:
           moon test -v --frozen --release --target "$TARGET" -j 4 > "$log" 2>&1 || { tail -100 "$log"; exit 1; }
           tail -1 "$log"
       - name: Run all upstream core benchmarks
-        if: "!cancelled() && steps.sdk.outcome == 'success'"
+        if: "inputs.full && !cancelled() && steps.sdk.outcome == 'success'"
         run: |
           cd "$MOON_HOME/lib/core"
           log="$RUNNER_TEMP/core/bench.log"
@@ -192,26 +227,28 @@ jobs:
           tail -1 "$log"
       - name: Check the MoonBit host interface required by every generated driver
         if: "!cancelled() && steps.sdk.outcome == 'success'"
-        run: node .github/scripts/upstream/drivers.mjs "$TARGET" > "$RUNNER_TEMP/core/drivers.tsv"
+        run: node .github/scripts/upstream/drivers.mjs "$TARGET" "$CI_MODE" > "$RUNNER_TEMP/core/drivers.tsv"
       - name: Summarize upstream test and benchmark counts
         if: "!cancelled() && steps.sdk.outcome == 'success'"
-        run: python3 .github/scripts/upstream/report.py core "$RUNNER_TEMP/core" "$TARGET" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/scripts/upstream/report.py core "$RUNNER_TEMP/core" "$TARGET" "$CI_MODE" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve individual tests and benchmark measurements
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: moonbit-core-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
+          name: moonbit-core-${{ matrix.target }}-${{ needs.source.outputs.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/core/
           if-no-files-found: error
           retention-days: 30
 
   moonbit-programs:
+    needs: source
     name: MoonBit programs / V8 and three wazero engines
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: ${{ inputs.full && 100 || 15 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          ref: ${{ needs.source.outputs.sha }}
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
@@ -220,12 +257,25 @@ jobs:
       - name: Build all seven upstream programs for both targets
         id: build
         run: bash .github/scripts/upstream/programs.sh "$RUNNER_TEMP/programs"
-      - name: Smoke test all fourteen modules on Node
+      - name: Compile the originals and run the smoke inputs on V8
+        run: |
+          report="$RUNNER_TEMP/programs"
+          node .github/scripts/upstream/reference.mjs "$report/smoke" "$report" | tee "$report/smoke/node.log"
+      - name: Check all modules and smoke inputs on the three wazero engines
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        run: |
+          export MOONBIT_PROGRAMS="$RUNNER_TEMP/programs"
+          out="$MOONBIT_PROGRAMS/smoke"
+          go test -json -count=1 -timeout=10m -tags=wazero_goengine -run '^TestMoonBitPrograms$' \
+            ./.github/scripts/upstream > "$out/tests.jsonl" || { tail -100 "$out/tests.jsonl"; exit 1; }
+          python3 .github/scripts/upstream/report.py smoke "$out" >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure full inputs on V8
+        if: "inputs.full && !cancelled() && steps.build.outcome == 'success'"
         run: |
           report="$RUNNER_TEMP/programs"
           node .github/scripts/upstream/reference.mjs "$report" | tee "$report/node.log"
       - name: Measure one full run on each engine and verify known blockers
-        if: "!cancelled() && steps.build.outcome == 'success'"
+        if: "inputs.full && !cancelled() && steps.build.outcome == 'success'"
         run: |
           export MOONBIT_PROGRAMS="$RUNNER_TEMP/programs"
           go test -count=1 -timeout=90m -tags=wazero_goengine -v -run '^$' -bench . -benchtime=1x -benchmem \
@@ -235,11 +285,12 @@ jobs:
         if: "!cancelled()"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: moonbit-programs-${{ github.sha }}-${{ github.run_attempt }}
+          name: moonbit-programs-${{ needs.source.outputs.sha }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/programs/*.log
             ${{ runner.temp }}/programs/*.csv
             ${{ runner.temp }}/programs/*.md
             ${{ runner.temp }}/programs/modules.sha256
+            ${{ runner.temp }}/programs/smoke/*.*
           if-no-files-found: error
           retention-days: 30

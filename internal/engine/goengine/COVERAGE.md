@@ -1,6 +1,38 @@
 # GoEngine v1.0 测试矩阵
 
-[GoEngine CI](../../../.github/workflows/goengine.yaml) 在 push 和 PR 上运行下列测试。当前验证环境为 Ubuntu 24.04、amd64、Go 1.27.5。各 job 独立报告失败。原有的五进程中位数测量只在 push 上执行。
+[GoEngine CI](../../../.github/workflows/goengine.yaml) 运行于 Ubuntu 24.04、amd64、Go 1.27.5。每项测试都使用本次确定的同一份代码。摘要与 artifact 名称标记实际测试的 commit。
+
+## 触发方式
+
+| 测试 | Push / PR | 每晚 / 手动 |
+| --- | --- | --- |
+| 默认与带标签单测、CGO 关闭检查、规范脚本、差分、race、vet | 运行 | 运行 |
+| 五个独立进程的 GoEngine、wazevo、interpreter 性能中位数 | 运行 | 运行 |
+| MoonBit core 的 wasm、wasm-gc 全量单测 | 运行 | 运行 |
+| MoonBit 原始模块编译、独立小输入执行 | 运行 | 运行 |
+| MoonBit 原始规模程序与 core benchmark | 略过 | 运行 |
+| wazero 常规 benchmark、Zig、wasip1、libsodium | 略过 | 运行 |
+
+- 日常检查针对 `goengine-*`、`goengine/**`、`main` 上的 push 和以这些分支为目标的 PR，前提是相应 ref 包含该 workflow。PR 测试合并结果。连续提交会取消同一 ref、同一事件下的过时日常检查。3–5 分钟是反馈目标，不作为硬阈值。
+- [GoEngine Full](https://github.com/xowenx/wazero/actions/workflows/goengine-full.yaml) 由 fork 的默认分支 `main` 在每日 18:27 UTC 调度。手动运行时选择 `main`，或执行 `gh workflow run goengine-full.yaml --repo xowenx/wazero --ref main`。GitHub 可能延迟定时任务。
+- 入口调用 `goengine-v0.1` 的可复用 workflow。全量任务用 GitHub 解析出的 `job.workflow_sha` 固定检出版本。缺少有效 SHA 时终止。Actions 列表中的触发提交属于 `main`，请以报告中的测试提交为准。全量和日常运行分开排队，新的提交不会取消正在执行的全量任务。
+
+## MoonBit 输入与结果
+
+[构建脚本](../../../.github/scripts/upstream/programs.sh) 先保留原始规模，再在另一份源码中[调整入口参数](../../../.github/scripts/upstream/smoke.py)。两套各生成 14 个模块和独立的 `modules.sha256`。V8 和三个 wazero Engine 使用同一批字节。
+
+| 程序 | 冒烟输入 | 全量输入 |
+| --- | --- | --- |
+| fib | 20，期望 10946 | 40，期望 165580141 |
+| loop | 100000 次 | 1000000000 次 |
+| fft | 6 轮 | 16 轮 |
+| quicksort | 两个排序函数各 8192 项 | 各 500000 项 |
+| takc、taku | 各 2 次，期望 14 | 各 2000 次，期望 14000 |
+| soli | 同一棋盘 | 同一棋盘 |
+
+`smoke/tests.csv` 逐项记录原始输入编译与小输入执行，各有 42 个组合。两轮分别验证跳过原因。V8 必须编译全部原始模块并运行全部小输入。完整模式另以原始输入执行 benchmark，只有原始输入的结果进入 `benchmarks.csv`。小输入的耗时不参与性能对比。
+
+## 里程碑
 
 | 里程碑 | 目标 | 当前可核查的证据和缺口 |
 | --- | --- | --- |
@@ -16,8 +48,8 @@
 - wazero 主模块运行完整的默认和带标签测试，以及关闭 CGO 的短测试。嵌套的 fuzz 模块用已有 MoonBit 额度模块回放两个 Go 测试。持续随机 fuzzing 不在本次单测内。
 - [常规 benchmark](../../../.github/scripts/upstream/wazero.sh) 通过 Go 自己的发现机制运行所有常规包。当前有 28 个上游函数、102 个子项。另以 GoEngine 运行相同的 20 个 WASI 子项。校验两边的子项名称和各组实测结果。
 - 需要外部输入的三个上游 benchmark 分 job 执行。Zig 0.11.0 和 Binaryen 116 构建原版及优化版，Go 使用上游 Makefile 的 wasip1 标准库列表，libsodium 使用上游固定版本的 61 个已注册 case。沿用上游的 1x 冒烟口径和 guest 内部跳过规则。Zig 和 Go 对每个产物都检查 Compile 和 Run 结果。
-- [MoonBit core](https://github.com/moonbitlang/core) 使用与 moonc 1.0.0-rc3+59b6157b9 配套的源码包。对 wasm、wasm-gc 分别运行完整的 release 测试与 benchmark。保留 MoonBit 自己的 skipped 和 unsupported 分类。CI 逐个检查生成的 driver，将 GoEngine 缺少的 __moonbit_fs_unstable 宿主导入记入 drivers.tsv。测试结果只代表 moonrun。async/shell 依赖 moonx，async/http 包含真实的外网请求。
-- [moonbitlang/benchmark](https://github.com/moonbitlang/benchmark/tree/6327bf882f1ca060e236727cd96b80e7f42627f2) 的 7 个 MoonBit 程序全部构建为两种 target。旧版 manifest、类型标注、保留字及入口在临时目录适配。保留输入、算法和原始断言。loop 原本无结果断言，只验证完成。V8 和各 Engine 调用相同的 run 导出，FFT 从宿主导入 sin、cos。每个组合执行一次，计时不含编译和实例化。长任务依赖 runner 负载，这些数值不作回归阈值。
+- [MoonBit core](https://github.com/moonbitlang/core) 使用与 moonc 1.0.0-rc3+59b6157b9 配套的源码包。对 wasm、wasm-gc 分别运行完整的 release 测试，全量模式另跑 benchmark。保留 MoonBit 自己的 skipped 和 unsupported 分类。CI 逐个检查生成的 driver，将 GoEngine 缺少的 __moonbit_fs_unstable 宿主导入记入 drivers.tsv。测试结果只代表 moonrun。async/shell 依赖 moonx，async/http 包含真实的外网请求。
+- [moonbitlang/benchmark](https://github.com/moonbitlang/benchmark/tree/6327bf882f1ca060e236727cd96b80e7f42627f2) 的 7 个 MoonBit 程序全部构建为两种 target。旧版 manifest、类型标注、保留字及入口在临时目录适配。完整 benchmark 保留输入、算法和原始断言。loop 原本无结果断言，只验证完成。V8 和各 Engine 调用相同的 run 导出，FFT 从宿主导入 sin、cos。每个组合执行一次，计时不含编译和实例化。长任务依赖 runner 负载，这些数值不作回归阈值。
 
 ## GoEngine 覆盖和跳过规则
 
@@ -29,26 +61,37 @@
 
 ## 复跑
 
-从仓库根目录执行。每次使用新的结果目录。完整 benchmark 会下载固定版本的工具和输入，长耗时程序需要预留足够时间。Zig 与 Go 标准库的构建产物位于被 Git 忽略的 testdata 目录。
+从仓库根目录执行。每次使用新的结果目录。默认复跑日常检查中的带标签单测、性能基线和 MoonBit 对照。执行前设置 `export CI_MODE=full` 可加入完整 benchmark。Zig 与 Go 标准库的构建产物位于被 Git 忽略的 testdata 目录。
 
 ~~~bash
 set -euo pipefail
 umask 022
 export CGO_ENABLED=1 GOMAXPROCS=4 GOTOOLCHAIN=local GOWORK=off
+mode=${CI_MODE:-fast}
+[[ $mode == fast || $mode == full ]] || exit 1
 out=$(mktemp -d)
 scripts=.github/scripts/upstream
 go test -json -count=1 -timeout=20m -tags=wazero_goengine ./... |
   python3 "$scripts/report.py" tests "$out/tests"
-for suite in wazero zig wasip1 libsodium; do
-  bash "$scripts/wazero.sh" "$suite" "$out/$suite"
-  python3 "$scripts/report.py" "$suite" "$out/$suite"
-done
+sh examples/goengine/measure.sh 2>&1 | tee "$out/measure.log"
+python3 .github/scripts/goengine_report.py "$out"
 export MOONBIT_PROGRAMS="$out/programs"
 bash "$scripts/programs.sh" "$MOONBIT_PROGRAMS"
-node "$scripts/reference.mjs" "$MOONBIT_PROGRAMS" | tee "$MOONBIT_PROGRAMS/node.log"
-go test -tags=wazero_goengine -count=1 -timeout=90m -v -run '^$' -bench . \
-  -benchtime=1x -benchmem ./.github/scripts/upstream | tee "$MOONBIT_PROGRAMS/bench.log"
-python3 "$scripts/report.py" programs "$MOONBIT_PROGRAMS"
+smoke="$MOONBIT_PROGRAMS/smoke"
+node "$scripts/reference.mjs" "$smoke" "$MOONBIT_PROGRAMS" | tee "$smoke/node.log"
+go test -json -tags=wazero_goengine -count=1 -timeout=10m -run '^TestMoonBitPrograms$' \
+  ./.github/scripts/upstream > "$smoke/tests.jsonl"
+python3 "$scripts/report.py" smoke "$smoke"
+if [[ $mode == full ]]; then
+  for suite in wazero zig wasip1 libsodium; do
+    bash "$scripts/wazero.sh" "$suite" "$out/$suite"
+    python3 "$scripts/report.py" "$suite" "$out/$suite"
+  done
+  node "$scripts/reference.mjs" "$MOONBIT_PROGRAMS" | tee "$MOONBIT_PROGRAMS/node.log"
+  go test -tags=wazero_goengine -count=1 -timeout=90m -v -run '^$' -bench . \
+    -benchtime=1x -benchmem ./.github/scripts/upstream | tee "$MOONBIT_PROGRAMS/bench.log"
+  python3 "$scripts/report.py" programs "$MOONBIT_PROGRAMS"
+fi
 source "$scripts/setup.sh"
 install_moonbit wasm,wasm-gc
 for target in wasm wasm-gc; do
@@ -57,10 +100,13 @@ for target in wasm wasm-gc; do
     cd "$MOON_HOME/lib/core"
     if [[ $target == wasm ]]; then moon update; fi
     moon test -v --frozen --release --target "$target" -j 4 >"$out/$target/test.log" 2>&1
-    moon bench --frozen --release --target "$target" -j 4 >"$out/$target/bench.log" 2>&1
+    if [[ $mode == full ]]; then
+      moon bench --frozen --release --target "$target" -j 4 >"$out/$target/bench.log" 2>&1
+    fi
   )
-  node "$scripts/drivers.mjs" "$target" >"$out/$target/drivers.tsv"\n  python3 "$scripts/report.py" core "$out/$target" "$target"
+  node "$scripts/drivers.mjs" "$target" "$mode" >"$out/$target/drivers.tsv"
+  python3 "$scripts/report.py" core "$out/$target" "$target" "$mode"
 done
 ~~~
 
-Actions 保留 30 天的逐项日志、CSV、输入指纹和摘要。tests.csv 包含父子测试，统计时按相同层级比较。benchmark 缺项、测试失败和未登记的错误都应阻止相应 job 通过。
+Actions 保留 30 天的逐项日志、CSV、输入指纹和摘要。单测的 tests.csv 包含父子测试，统计时按相同层级比较。应执行的 benchmark 缺项、测试失败和未登记的错误都应阻止相应 job 通过。

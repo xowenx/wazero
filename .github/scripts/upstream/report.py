@@ -2,7 +2,9 @@
 
 import csv
 import json
+import os
 import re
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -65,25 +67,29 @@ def unit_tests(out):
     )
 
 
-def moonbit(out, target):
+def moonbit(out, target, mode="full"):
+    expect(mode in ("fast", "full"), f"unknown core mode {mode}")
+    kinds = ("test", "bench") if mode == "full" else ("test",)
     with (out / "drivers.tsv").open() as handle:
         drivers = Counter(row["kind"] for row in csv.DictReader(handle, delimiter="\t"))
+    expect(set(drivers) == set(kinds), f"unexpected driver coverage: {drivers}")
     rows = []
-    for kind in ("test", "bench"):
-        expect(drivers[kind] > 0, f"missing {kind} drivers")
+    for kind in kinds:
         log = (out / f"{kind}.log").read_text()
         matches = re.findall(r"^Total tests: .*", log, re.MULTILINE)
         expect(len(matches) == 1, f"missing or ambiguous moon {kind} result")
         counts = Counter({k.strip(): int(v) for k, v in re.findall(r"([\w ]+): (\d+)", matches[0])})
         total = counts.pop("Total tests")
-        expect(counts["passed"] > 0 and total == sum(counts.values()), matches[0])
+        expect(counts["passed"] > 0 and not counts["failed"] and total == sum(counts.values()), matches[0])
         rows.append(f"| {kind} | {total} | {counts['passed']} | {counts['skipped']} | "
                     f"{counts['unsupported']} | {counts['failed']} |")
+    scope = "Tests and benchmarks" if mode == "full" else "Tests only (benchmarks run in full CI)"
+    disabled = " and ".join(f"{drivers[k]} {k} drivers" for k in kinds)
     return (
-        f"## MoonBit core · {target}\n\nFull release suite on moonrun. "
+        f"## MoonBit core · {target}\n\n{scope} on moonrun in release mode. "
         "The upstream runner classifies skips and unsupported tests.\n\n"
-        f"GoEngine disabled for {drivers['test']} test drivers and {drivers['bench']} benchmark "
-        "drivers. All require the moonrun host interface __moonbit_fs_unstable (see drivers.tsv).\n\n"
+        f"GoEngine disabled for {disabled}. All require the moonrun host interface "
+        "__moonbit_fs_unstable (see drivers.tsv).\n\n"
         "| Suite | Total | Passed | Skipped | Unsupported | Failed |\n"
         "| --- | ---: | ---: | ---: | ---: | ---: |\n" + "\n".join(rows) + "\n"
     )
@@ -135,15 +141,64 @@ def benchmarks(out, suite):
             f"{mode}. Raw Go benchmark output and allocations are in the artifact.\n")
 
 
-def programs(out, rows):
-    engines = ("interpreter", "wazevo", "goengine")
+ENGINES = ("interpreter", "wazevo", "goengine")
+
+
+def reference(out, smoke=False):
     ref = {}
+    compiled = set()
     for line in (out / "node.log").read_text().splitlines():
-        if " PASS " in line:
+        if line.endswith(" COMPILED"):
+            target, file, _ = line.split()
+            compiled.add(f"{target}/{Path(file).stem}")
+        elif " PASS " in line:
             target, file, _, ms, _ = line.split()
-            ref[f"{target}/{Path(file).stem}"] = ms
-    expected = {f"BenchmarkMoonBitPrograms/{e}/{p}" for p in ref for e in engines}
-    expect(len(ref) == 14 and set(rows) == expected, f"program mismatch: {set(rows) ^ expected}")
+            name = f"{target}/{Path(file).stem}"
+            expect(name not in ref, f"duplicate V8 result: {name}")
+            ref[name] = ms
+    expect(len(ref) == 14, f"expected 14 V8 results, got {len(ref)}")
+    expect(compiled == (set(ref) if smoke else set()), "unexpected V8 compile coverage")
+    return ref
+
+
+def smoke_tests(out):
+    ref = reference(out, smoke=True)
+    expected = {f"{e}/{p}/{phase}" for p in ref for e in ENGINES for phase in ("compile", "smoke")}
+    rows, details = {}, {}
+    with (out / "tests.jsonl").open() as events:
+        for line in events:
+            event = json.loads(line)
+            action = event["Action"]
+            name = event.get("Test", "").removeprefix("TestMoonBitPrograms/")
+            expect(action != "fail", f"failed smoke test: {name}")
+            if not name.endswith(("/compile", "/smoke")):
+                continue
+            if action == "output" and "programs_test.go:" in event["Output"]:
+                details[name] = event["Output"].strip()
+            if action in ("pass", "skip"):
+                expect(name not in rows, f"duplicate result: {name}")
+                expect(action == "pass" or name in details, f"missing skip reason: {name}")
+                rows[name] = action
+    expect(set(rows) == expected, f"smoke mismatch: {set(rows) ^ expected}")
+    with (out / "tests.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["engine", "target", "program", "phase", "status", "detail"])
+        for name, result in sorted(rows.items()):
+            writer.writerow([*name.split("/"), result, details.get(name, "")])
+    lines = ["## MoonBit program checks", "",
+             "V8 compiled all 14 originals and ran all 14 smoke modules. "
+             "Skips require a matching compiler error. See smoke/tests.csv for each case.", "",
+             "| Check | Passed | Skipped |", "| --- | ---: | ---: |"]
+    for phase, label in (("compile", "Original inputs · compile"), ("smoke", "Smoke inputs · run")):
+        counts = Counter(v for k, v in rows.items() if k.endswith("/" + phase))
+        lines.append(f"| {label} | {counts['pass']} | {counts['skip']} |")
+    return "\n".join(lines) + "\n"
+
+
+def programs(out, rows):
+    ref = reference(out)
+    expected = {f"BenchmarkMoonBitPrograms/{e}/{p}" for p in ref for e in ENGINES}
+    expect(set(rows) == expected, f"program mismatch: {set(rows) ^ expected}")
     lines = [
         "## MoonBit benchmark programs", "",
         "One full run per module, in milliseconds. Compilation and instantiation excluded. "
@@ -153,7 +208,7 @@ def programs(out, rows):
     ]
     for name, duration in ref.items():
         cells = [name, duration]
-        for engine in engines:
+        for engine in ENGINES:
             status, _, ns, *_ = rows[f"BenchmarkMoonBitPrograms/{engine}/{name}"]
             cells.append(f"{float(ns) / 1e6:.3f}" if status == "pass" else "skip")
         lines.append("| " + " | ".join(cells) + " |")
@@ -167,8 +222,13 @@ if __name__ == "__main__":
     if suite == "tests":
         summary = unit_tests(directory)
     elif suite == "core":
-        summary = moonbit(directory, args[0])
+        summary = moonbit(directory, *args)
+    elif suite == "smoke":
+        summary = smoke_tests(directory)
     else:
         summary = benchmarks(directory, suite)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        summary += f"\nTested commit: `{revision}`\n"
     (directory / "summary.md").write_text(summary)
     print(summary)

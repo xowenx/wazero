@@ -11,6 +11,11 @@ for (const target of ['wasm', 'wasm-gc']) {
   const files = readdirSync(dir).filter(name => name.endsWith('.wasm')).sort()
   assert.deepEqual(files, programs.map(name => name + '.wasm'))
   for (const file of files) {
+    // The smoke job also compiles the original input without executing it.
+    if (process.argv[3]) {
+      await WebAssembly.compile(readFileSync(join(process.argv[3], target, file)))
+      console.log(target, file, 'COMPILED')
+    }
     const { instance } = await WebAssembly.instantiate(readFileSync(join(dir, file)), { math: Math })
     const start = performance.now()
     instance.exports.run()

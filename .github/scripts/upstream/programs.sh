@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
+# Build the original 14 modules and a second, independently checked smoke set.
 # Usage: bash .github/scripts/upstream/programs.sh /absolute/report/directory
 set -euo pipefail
 source "$(dirname "$0")/setup.sh"
 report=$1
-mkdir -p "$report"/{wasm,wasm-gc}
+scripts=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$report"/{,smoke/}{wasm,wasm-gc}
 install_moonbit wasm,wasm-gc
 rev=6327bf882f1ca060e236727cd96b80e7f42627f2
 work=$(mktemp -d)
@@ -33,18 +35,26 @@ work=$(mktemp -d)
             s/^((pub )?fn (assert|fft|test_|qsort2?)\(.*\)) \{/\1 -> Unit {/;
             s/\bis\b/stride_base/g' "$file" >"src/$file"
   done
-  cd src
-  moon build --target wasm,wasm-gc --release --frozen
-  for target in wasm wasm-gc; do
-    for dir in */moon.pkg; do
-      program=$(dirname "$dir")
-      if [[ $program != lib ]]; then
-        cp "_build/$target/release/build/$program/$program.wasm" "$report/$target/"
-      fi
-    done
+  cp -R src smoke
+  python3 "$scripts/smoke.py" smoke
+  for tree in src smoke; do
+    dest=$report
+    if [[ $tree == smoke ]]; then dest="$report/smoke"; fi
+    (
+      cd "$tree"
+      moon build --target wasm,wasm-gc --release --frozen
+      for target in wasm wasm-gc; do
+        for dir in */moon.pkg; do
+          program=$(dirname "$dir")
+          if [[ $program != lib ]]; then
+            cp "_build/$target/release/build/$program/$program.wasm" "$dest/$target/"
+          fi
+        done
+      done
+    )
+    (cd "$dest" && sha256sum wasm*/*.wasm >modules.sha256)
   done
 )
-(cd "$report" && sha256sum wasm*/*.wasm >modules.sha256)
 
 # Preserve a real GC smoke input for the struct / array milestones. Selecting
 # wasm-gc alone does not guarantee that the optimizer kept any GC operations.

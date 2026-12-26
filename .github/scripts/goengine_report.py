@@ -1,7 +1,9 @@
 """Convert the MoonBit benchmark log to a CSV and a GitHub job summary."""
 
 import csv
+import os
 import re
+import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -91,7 +93,11 @@ def main(directory):
         writer = csv.writer(out, lineterminator="\n")
         writer.writerow(FIELDS)
         writer.writerows(rows)
-    (directory / "summary.md").write_text(summarize(rows), encoding="utf-8")
+    summary = summarize(rows)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        summary += f"\nTested commit: `{revision}`\n"
+    (directory / "summary.md").write_text(summary, encoding="utf-8")
 
 
 if __name__ == "__main__":
