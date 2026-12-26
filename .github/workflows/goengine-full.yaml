@@ -1,0 +1,17 @@
+name: GoEngine Full
+
+# GitHub requires scheduled and manually dispatched workflows on the default branch.
+on:
+  schedule:
+    - cron: '27 18 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    if: github.repository == 'xowenx/wazero'
+    uses: xowenx/wazero/.github/workflows/goengine.yaml@goengine-v0.1
+    with:
+      full: true
