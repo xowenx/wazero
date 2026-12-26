@@ -190,6 +190,9 @@ jobs:
           log="$RUNNER_TEMP/core/bench.log"
           moon bench --frozen --release --target "$TARGET" -j 4 > "$log" 2>&1 || { tail -100 "$log"; exit 1; }
           tail -1 "$log"
+      - name: Check the MoonBit host interface required by every generated driver
+        if: "!cancelled() && steps.sdk.outcome == 'success'"
+        run: node .github/scripts/upstream/drivers.mjs "$TARGET" > "$RUNNER_TEMP/core/drivers.tsv"
       - name: Summarize upstream test and benchmark counts
         if: "!cancelled() && steps.sdk.outcome == 'success'"
         run: python3 .github/scripts/upstream/report.py core "$RUNNER_TEMP/core" "$TARGET" >> "$GITHUB_STEP_SUMMARY"

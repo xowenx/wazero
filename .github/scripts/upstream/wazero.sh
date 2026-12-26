@@ -6,6 +6,7 @@ source "$(dirname "$0")/setup.sh"
 suite=$1
 report=$2
 mkdir -p "$report"
+go version >"$report/toolchain.log"
 stdlib=internal/integration_test/stdlibs
 sodium=internal/integration_test/libsodium
 bench=.
@@ -20,7 +21,9 @@ case "$suite" in
     duration=100ms
     ;;
   wasip1)
-    make -C "$stdlib" build.gowasip1 SHELL='/bin/bash -e'
+    # The host needs CGO for plugins. A wasip1/wasm guest needs Go's
+    # non-cgo implementations (including os/user) during cross-compilation.
+    CGO_ENABLED=0 make -C "$stdlib" build.gowasip1 SHELL='/bin/bash -e' 2>&1 | tee "$report/build.log"
     bench='^BenchmarkWasip1$'
     ;;
   zig)

@@ -16,7 +16,7 @@
 - wazero 主模块运行完整的默认和带标签测试，以及关闭 CGO 的短测试。嵌套的 fuzz 模块用已有 MoonBit 额度模块回放两个 Go 测试。持续随机 fuzzing 不在本次单测内。
 - [常规 benchmark](../../../.github/scripts/upstream/wazero.sh) 通过 Go 自己的发现机制运行所有常规包。当前有 28 个上游函数、102 个子项。另以 GoEngine 运行相同的 20 个 WASI 子项。校验两边的子项名称和各组实测结果。
 - 需要外部输入的三个上游 benchmark 分 job 执行。Zig 0.11.0 和 Binaryen 116 构建原版及优化版，Go 使用上游 Makefile 的 wasip1 标准库列表，libsodium 使用上游固定版本的 61 个已注册 case。沿用上游的 1x 冒烟口径和 guest 内部跳过规则。Zig 和 Go 对每个产物都检查 Compile 和 Run 结果。
-- [MoonBit core](https://github.com/moonbitlang/core) 使用与 moonc 1.0.0-rc3+59b6157b9 配套的源码包。对 wasm、wasm-gc 分别运行完整的 release 测试与 benchmark。保留 MoonBit 自己的 skipped 和 unsupported 分类。测试框架依赖 moonrun 的宿主接口，结果只代表 moonrun。async/shell 依赖 moonx，async/http 包含真实的外网请求。
+- [MoonBit core](https://github.com/moonbitlang/core) 使用与 moonc 1.0.0-rc3+59b6157b9 配套的源码包。对 wasm、wasm-gc 分别运行完整的 release 测试与 benchmark。保留 MoonBit 自己的 skipped 和 unsupported 分类。CI 逐个检查生成的 driver，将 GoEngine 缺少的 __moonbit_fs_unstable 宿主导入记入 drivers.tsv。测试结果只代表 moonrun。async/shell 依赖 moonx，async/http 包含真实的外网请求。
 - [moonbitlang/benchmark](https://github.com/moonbitlang/benchmark/tree/6327bf882f1ca060e236727cd96b80e7f42627f2) 的 7 个 MoonBit 程序全部构建为两种 target。旧版 manifest、类型标注、保留字及入口在临时目录适配。保留输入、算法和原始断言。loop 原本无结果断言，只验证完成。V8 和各 Engine 调用相同的 run 导出，FFT 从宿主导入 sin、cos。每个组合执行一次，计时不含编译和实例化。长任务依赖 runner 负载，这些数值不作回归阈值。
 
 ## GoEngine 覆盖和跳过规则
@@ -59,7 +59,7 @@ for target in wasm wasm-gc; do
     moon test -v --frozen --release --target "$target" -j 4 >"$out/$target/test.log" 2>&1
     moon bench --frozen --release --target "$target" -j 4 >"$out/$target/bench.log" 2>&1
   )
-  python3 "$scripts/report.py" core "$out/$target" "$target"
+  node "$scripts/drivers.mjs" "$target" >"$out/$target/drivers.tsv"\n  python3 "$scripts/report.py" core "$out/$target" "$target"
 done
 ~~~
 

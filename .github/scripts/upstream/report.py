@@ -66,8 +66,11 @@ def unit_tests(out):
 
 
 def moonbit(out, target):
+    with (out / "drivers.tsv").open() as handle:
+        drivers = Counter(row["kind"] for row in csv.DictReader(handle, delimiter="\t"))
     rows = []
     for kind in ("test", "bench"):
+        expect(drivers[kind] > 0, f"missing {kind} drivers")
         log = (out / f"{kind}.log").read_text()
         matches = re.findall(r"^Total tests: .*", log, re.MULTILINE)
         expect(len(matches) == 1, f"missing or ambiguous moon {kind} result")
@@ -79,6 +82,8 @@ def moonbit(out, target):
     return (
         f"## MoonBit core · {target}\n\nFull release suite on moonrun. "
         "The upstream runner classifies skips and unsupported tests.\n\n"
+        f"GoEngine disabled for {drivers['test']} test drivers and {drivers['bench']} benchmark "
+        "drivers. All require the moonrun host interface __moonbit_fs_unstable (see drivers.tsv).\n\n"
         "| Suite | Total | Passed | Skipped | Unsupported | Failed |\n"
         "| --- | ---: | ---: | ---: | ---: | ---: |\n" + "\n".join(rows) + "\n"
     )
