@@ -16,12 +16,13 @@ import (
 // NewEngine returns a Go compiler engine. Validation precedes CompileModule.
 // An executable plugin is never read from wazero's persistent cache.
 func NewEngine(context.Context, api.CoreFeatures, filecache.Cache) wasm.Engine {
-	return &engine{modules: make(map[wasm.ModuleID]*compiledModule)}
+	return &engine{modules: make(map[wasm.ModuleID]*compiledModule), closed: make(chan struct{})}
 }
 
 type engine struct {
 	mu      sync.Mutex
 	modules map[wasm.ModuleID]*compiledModule
+	closed  chan struct{}
 }
 
 type compiledModule struct {
@@ -66,24 +67,32 @@ func (e *engine) CompileModule(ctx context.Context, m *wasm.Module, listeners []
 	// to be instantiated and released while it runs.
 	var functions []compiledFunction
 	if !m.IsHostModule {
-		plans, err := lowerModule(m, ensureTermination)
+		var err error
+		functions, err = moduleBuilds.join(ctx, e.closed, m.ID, func(ctx context.Context) ([]compiledFunction, error) {
+			plans, err := lowerModuleContext(ctx, m, ensureTermination)
+			if err != nil || len(plans) == 0 {
+				return nil, err
+			}
+			entries, err := compileAdmittedNative(ctx, plans)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]compiledFunction, len(plans))
+			for i, plan := range plans {
+				out[i] = compiledFunction{native: entries[i], slots: plan.Slots, resultBase: plan.ResultBase}
+			}
+			return out, nil
+		})
 		if err != nil {
 			return err
-		}
-		if len(plans) > 0 {
-			entries, err := compileNative(ctx, plans)
-			if err != nil {
-				return err
-			}
-			functions = make([]compiledFunction, len(plans))
-			for i, plan := range plans {
-				functions[i] = compiledFunction{native: entries[i], slots: plan.Slots, resultBase: plan.ResultBase}
-			}
 		}
 	}
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if e.modules == nil {
 		return errClosed
 	}
@@ -123,7 +132,10 @@ func (e *engine) DeleteCompiledModule(m *wasm.Module) {
 func (e *engine) Close() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.modules = nil
+	if e.modules != nil {
+		close(e.closed)
+		e.modules = nil
+	}
 	return nil
 }
 

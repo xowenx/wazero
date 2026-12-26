@@ -4,6 +4,7 @@ package goengine
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 
 	"github.com/tetratelabs/wazero/api"
@@ -15,71 +16,171 @@ import (
 // indices, operand types, control nesting and immediates are already checked.
 // Keep the supported subset explicit, including in unreachable instructions.
 func lowerModule(m *wasm.Module, ensureTermination bool) ([]functionPlan, error) {
-	funcs, globals, memory, tables, tags, err := m.AllDeclarations()
-	if err != nil {
-		return nil, fmt.Errorf("goengine: %w", err)
+	return lowerModuleContext(context.Background(), m, ensureTermination)
+}
+
+func lowerModuleContext(ctx context.Context, m *wasm.Module, ensureTermination bool) ([]functionPlan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkDeclarations(ctx, m); err != nil {
+		return nil, err
+	}
+	if err := checkModuleBudget(m); err != nil {
+		return nil, err
+	}
+	l := lowerer{ctx: ctx, module: m, poll: ensureTermination}
+	if m.ImportFunctionCount != 0 {
+		l.importTypes = make([]wasm.Index, 0, m.ImportFunctionCount)
+		for i := range m.ImportSection {
+			if i&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+			}
+			if imp := &m.ImportSection[i]; imp.Type == wasm.ExternTypeFunc {
+				l.importTypes = append(l.importTypes, imp.DescFunc)
+			}
+		}
+	}
+
+	// Count with the same control-flow lowering used for emission. A single
+	// br_table may need many landing pads, each moving multiple arguments.
+	counts := make([]int, len(m.CodeSection))
+	for i := range m.CodeSection {
+		if err := l.function(i, nil); err != nil {
+			return nil, err
+		}
+		counts[i] = l.count
+	}
+	if err := checkCompilerInputBudget(len(counts), l.total); err != nil {
+		return nil, err
+	}
+
+	plans := make([]functionPlan, len(counts))
+	l.total = 0
+	for i, count := range counts {
+		var code []instruction
+		if count != 0 {
+			code = make([]instruction, count)
+		}
+		if err := l.function(i, code); err != nil {
+			return nil, err
+		}
+		plans[i] = l.plan
+	}
+	return plans, nil
+}
+
+// Check the declaration types without copying the full function index space
+// via AllDeclarations before the module passes its size limits.
+func checkDeclarations(ctx context.Context, m *wasm.Module) error {
+	tables, tags, memory := len(m.TableSection) != 0, len(m.TagSection) != 0, m.MemorySection
+	for i := range m.ImportSection {
+		if i&1023 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		imp := &m.ImportSection[i]
+		switch imp.Type {
+		case wasm.ExternTypeTable:
+			tables = true
+		case wasm.ExternTypeTag:
+			tags = true
+		case wasm.ExternTypeMemory:
+			memory = imp.DescMem
+		}
 	}
 	switch {
-	case len(tables) != 0 || len(m.ElementSection) != 0:
-		return nil, fmt.Errorf("goengine: unsupported table or element segment")
-	case len(tags) != 0:
-		return nil, fmt.Errorf("goengine: unsupported exception tag")
+	case tables || len(m.ElementSection) != 0:
+		return fmt.Errorf("goengine: unsupported table or element segment")
+	case tags:
+		return fmt.Errorf("goengine: unsupported exception tag")
 	case memory != nil && memory.IsShared:
-		return nil, fmt.Errorf("goengine: unsupported shared memory")
+		return fmt.Errorf("goengine: unsupported shared memory")
 	}
 	for i := range m.DataSection {
 		if m.DataSection[i].IsPassive() {
-			return nil, fmt.Errorf("goengine: unsupported passive data segment %d", i)
+			return fmt.Errorf("goengine: unsupported passive data segment %d", i)
 		}
 	}
-	for i, g := range globals {
-		if err := integerTypes(g.ValType); err != nil {
-			return nil, fmt.Errorf("goengine: global[%d]: %w", i, err)
+	var index int
+	for i := range m.ImportSection {
+		imp := &m.ImportSection[i]
+		if imp.Type == wasm.ExternTypeGlobal {
+			if err := integerTypes(imp.DescGlobal.ValType); err != nil {
+				return fmt.Errorf("goengine: global[%d]: %w", index, err)
+			}
+			index++
+		}
+	}
+	for i := range m.GlobalSection {
+		if err := integerTypes(m.GlobalSection[i].Type.ValType); err != nil {
+			return fmt.Errorf("goengine: global[%d]: %w", index+i, err)
 		}
 	}
 	for i := range m.TypeSection {
 		t := &m.TypeSection[i]
 		if t.RecGroupSize > 1 {
-			return nil, fmt.Errorf("goengine: unsupported recursive type group at type[%d]", i)
+			return fmt.Errorf("goengine: unsupported recursive type group at type[%d]", i)
 		}
 		if err := integerTypes(t.Params...); err != nil {
-			return nil, fmt.Errorf("goengine: type[%d] parameter: %w", i, err)
+			return fmt.Errorf("goengine: type[%d] parameter: %w", i, err)
 		}
 		if err := integerTypes(t.Results...); err != nil {
-			return nil, fmt.Errorf("goengine: type[%d] result: %w", i, err)
+			return fmt.Errorf("goengine: type[%d] result: %w", i, err)
 		}
 	}
+	return nil
+}
 
-	plans := make([]functionPlan, len(m.CodeSection))
-	for i := range m.CodeSection {
-		index := m.ImportFunctionCount + uint32(i)
-		code := &m.CodeSection[i]
-		if err := integerTypes(code.LocalTypes...); err != nil {
-			return nil, fmt.Errorf("goengine: function[%d] local: %w", index, err)
-		}
-		sig := &m.TypeSection[funcs[index]]
-		base := uint32(len(sig.Params) + len(code.LocalTypes))
-		results := uint32(len(sig.Results))
-		l := lowerer{
-			types:  m.TypeSection,
-			funcs:  funcs,
-			poll:   ensureTermination,
-			plan:   functionPlan{Params: uint32(len(sig.Params)), Results: results, Slots: base + results, ResultBase: base},
-			frames: []controlFrame{{base: base, results: results}},
-			sp:     base,
-			live:   true,
-		}
-		l.body.Reset(code.Body)
-		for l.body.Len() > 0 {
-			offset := len(code.Body) - l.body.Len()
-			op, _ := l.body.ReadByte()
-			if err := l.lower(op); err != nil {
-				return nil, fmt.Errorf("goengine: function[%d] offset %#x: %w", index, offset, err)
+func (l *lowerer) callee(index wasm.Index) *wasm.FunctionType {
+	m := l.module
+	if index < m.ImportFunctionCount {
+		return &m.TypeSection[l.importTypes[index]]
+	}
+	return &m.TypeSection[m.FunctionSection[index-m.ImportFunctionCount]]
+}
+
+func (l *lowerer) function(i int, instructions []instruction) error {
+	m := l.module
+	l.index = int(m.ImportFunctionCount) + i
+	code := &m.CodeSection[i]
+	sig := &m.TypeSection[m.FunctionSection[i]]
+	base := uint64(len(sig.Params)) + uint64(len(code.LocalTypes))
+	slots := base + uint64(len(sig.Results))
+	if slots > maxFunctionSlots {
+		return fmt.Errorf("goengine: function[%d] frame slots exceed limit %d", l.index, maxFunctionSlots)
+	}
+	// Local declarations may represent very large runs of one type.
+	// Reject the frame size before traversing the decoded local vector.
+	if err := integerTypes(code.LocalTypes...); err != nil {
+		return fmt.Errorf("goengine: function[%d] local: %w", l.index, err)
+	}
+	l.plan = functionPlan{
+		Params: uint32(len(sig.Params)), Results: uint32(len(sig.Results)),
+		Slots: uint32(slots), ResultBase: uint32(base), Code: instructions,
+	}
+	l.frames = append(l.frames[:0], controlFrame{base: l.plan.ResultBase, results: l.plan.Results})
+	l.sp, l.live, l.lastLabel, l.count = l.plan.ResultBase, true, 0, 0
+	l.body.Reset(code.Body)
+	for n := 0; l.body.Len() > 0; n++ {
+		if n&1023 == 0 {
+			if err := l.ctx.Err(); err != nil {
+				return err
 			}
 		}
-		plans[i] = l.plan
+		offset := len(code.Body) - l.body.Len()
+		op, _ := l.body.ReadByte()
+		if err := l.lower(op); err != nil {
+			return fmt.Errorf("goengine: function[%d] offset %#x: %w", l.index, offset, err)
+		}
+		if l.budgetErr != nil {
+			return l.budgetErr
+		}
 	}
-	return plans, nil
+	return nil
 }
 
 func integerTypes(types ...wasm.ValueType) error {
@@ -92,9 +193,14 @@ func integerTypes(types ...wasm.ValueType) error {
 }
 
 type lowerer struct {
-	types []wasm.FunctionType
-	funcs []wasm.Index // Type indices for both imported and defined functions.
-	poll  bool
+	ctx          context.Context
+	index        int
+	count, total int   // Emitted instructions in the current function and module.
+	budgetErr    error // Stop lowering at the first failed stack change or emission.
+
+	module      *wasm.Module
+	importTypes []wasm.Index
+	poll        bool
 
 	plan      functionPlan
 	body      bytes.Reader
@@ -117,15 +223,40 @@ func (l *lowerer) stack(in, out uint32) uint32 {
 		return 0
 	}
 	base := l.sp - in
+	if uint64(base)+uint64(out) > maxFunctionSlots {
+		l.budgetErr = fmt.Errorf("goengine: function[%d] frame slots exceed limit %d", l.index, maxFunctionSlots)
+		l.live = false
+		return 0
+	}
 	l.sp = base + out
 	l.plan.Slots = max(l.plan.Slots, l.sp)
 	return base
 }
 
-func (l *lowerer) emit(i instruction) {
-	if l.live {
-		l.plan.Code = append(l.plan.Code, i)
+// Check a known expansion before allocating branch-table targets or
+// emitting multiple moves. Both counters are bounded before increment.
+func (l *lowerer) canEmit(n uint32) bool {
+	switch {
+	case n > uint32(maxFunctionInstructions-l.count):
+		l.budgetErr = fmt.Errorf("goengine: function[%d] instructions exceed limit %d", l.index, maxFunctionInstructions)
+	case n > uint32(maxModuleInstructions-l.total):
+		l.budgetErr = fmt.Errorf("goengine: module instructions exceed limit %d", maxModuleInstructions)
+	default:
+		return true
 	}
+	l.live = false
+	return false
+}
+
+func (l *lowerer) emit(i instruction) {
+	if !l.live || !l.canEmit(1) {
+		return
+	}
+	if l.plan.Code != nil {
+		l.plan.Code[l.count] = i
+	}
+	l.count++
+	l.total++
 }
 
 // Record the argument range the callback reads and the result range it
@@ -142,7 +273,7 @@ func (l *lowerer) lower(op wasm.Opcode) error {
 		l.live = false
 	case wasm.OpcodeBlock, wasm.OpcodeLoop, wasm.OpcodeIf:
 		// Validation already checked the runtime's multi-value feature gate.
-		t, _, err := wasm.DecodeBlockType(l.types, &l.body, api.CoreFeatureMultiValue)
+		t, _, err := wasm.DecodeBlockType(l.module.TypeSection, &l.body, api.CoreFeatureMultiValue)
 		if err != nil {
 			return err
 		}
@@ -160,13 +291,15 @@ func (l *lowerer) lower(op wasm.Opcode) error {
 	case wasm.OpcodeBr, wasm.OpcodeBrIf:
 		l.branch(l.u32(), op == wasm.OpcodeBrIf)
 	case wasm.OpcodeBrTable:
-		l.branchTable()
+		return l.branchTable()
 	case wasm.OpcodeReturn:
 		l.branch(uint32(len(l.frames)-1), false)
 	case wasm.OpcodeCall:
 		idx := l.u32()
-		t := &l.types[l.funcs[idx]]
-		l.callback(op, idx, uint32(len(t.Params)), uint32(len(t.Results)))
+		if l.live {
+			t := l.callee(idx)
+			l.callback(op, idx, uint32(len(t.Params)), uint32(len(t.Results)))
+		}
 	case wasm.OpcodeDrop:
 		l.stack(1, 0)
 	case wasm.OpcodeSelect, wasm.OpcodeTypedSelect:

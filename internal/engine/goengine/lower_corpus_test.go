@@ -23,12 +23,13 @@ func TestLowerCorpus(t *testing.T) {
 	seen := map[string]bool{}
 	var batch []functionPlan
 	for _, suite := range []struct {
-		name     string
-		files    fs.FS
-		features api.CoreFeatures
+		name                                    string
+		files                                   fs.FS
+		features                                api.CoreFeatures
+		modules, validated, accepted, functions int
 	}{
-		{"v1", v1.Testcases, api.CoreFeaturesV1},
-		{"v2", v2.Testcases, api.CoreFeaturesV2},
+		{"v1", v1.Testcases, api.CoreFeaturesV1, 2527, 868, 297, 867},
+		{"v2", v2.Testcases, api.CoreFeaturesV2, 4581, 1721, 348, 926},
 	} {
 		files, err := fs.Glob(suite.files, "testdata/*.wasm")
 		require.NoError(t, err)
@@ -67,10 +68,15 @@ func TestLowerCorpus(t *testing.T) {
 			}
 		}
 		t.Logf("%s modules %d, validated %d, accepted %d, functions %d", suite.name, len(files), validated, accepted, functions)
-		// Guard against silently excluding most of the pinned integer corpus.
-		require.True(t, functions >= 800, "%s accepted only %d functions", suite.name, functions)
+		// Review both additions and losses when changing the supported subset.
+		require.Equal(t, suite.modules, len(files), suite.name)
+		require.Equal(t, suite.validated, validated, suite.name)
+		require.Equal(t, suite.accepted, accepted, suite.name)
+		require.Equal(t, suite.functions, functions, suite.name)
 	}
 	t.Logf("%d distinct function plans", len(batch))
+	require.Equal(t, 811, len(batch))
+	require.NoError(t, checkPlanBudget(batch))
 	if !testing.Short() {
 		entries, err := compileNative(t.Context(), batch)
 		require.NoError(t, err)

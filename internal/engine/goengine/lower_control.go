@@ -31,6 +31,9 @@ func (l *lowerer) openBlock(op wasm.Opcode, t *wasm.FunctionType) {
 				l.emit(instruction{Op: opPoll})
 			}
 		}
+		if l.budgetErr != nil {
+			return
+		}
 		f.params = uint32(len(t.Params))
 		f.results = uint32(len(t.Results))
 		f.base = l.sp - f.params
@@ -52,6 +55,9 @@ func (l *lowerer) elseBlock() {
 	}
 	if l.live {
 		l.emit(instruction{Op: opJump, D: l.continuation(f)})
+		if l.budgetErr != nil {
+			return
+		}
 	}
 	l.live, l.sp = true, f.base+f.params
 	l.emit(instruction{Op: opLabel, D: f.otherwise})
@@ -67,9 +73,15 @@ func (l *lowerer) closeBlock() {
 		if label != 0 {
 			l.live = true
 			l.emit(instruction{Op: opLabel, D: label})
+			if l.budgetErr != nil {
+				return
+			}
 		}
 	}
-	l.sp = f.base + f.results
+	if l.live {
+		l.sp = f.base
+		l.stack(0, f.results)
+	}
 }
 
 func (l *lowerer) branch(depth uint32, conditional bool) {
@@ -96,6 +108,9 @@ func (l *lowerer) branch(depth uint32, conditional bool) {
 	if src := l.sp - arity; src != f.base {
 		// Discard excess operands. A slide is always downwards, so copying
 		// forward is safe even if the source and destination overlap.
+		if !l.live || !l.canEmit(arity) {
+			return
+		}
 		for i := range arity {
 			l.emit(instruction{Op: opMove, D: f.base + i, X: src + i})
 		}
@@ -108,13 +123,22 @@ func (l *lowerer) branch(depth uint32, conditional bool) {
 	}
 }
 
-func (l *lowerer) branchTable() {
+func (l *lowerer) branchTable() error {
 	index := l.stack(1, 0)
+	n := l.u32()
+	if l.live && !l.canEmit(n) {
+		return nil
+	}
 	// Use one landing pad per distinct depth so each path can relocate
 	// arguments to its own destination without clobbering the others.
 	labels := map[uint32]uint32{}
 	var targets []uint32
-	for i := range l.u32() {
+	for i := range n {
+		if i&1023 == 0 {
+			if err := l.ctx.Err(); err != nil {
+				return err
+			}
+		}
 		depth := l.u32()
 		if !l.live {
 			continue
@@ -127,8 +151,12 @@ func (l *lowerer) branchTable() {
 	}
 	l.branch(l.u32(), false) // Default.
 	for _, depth := range targets {
+		if l.budgetErr != nil {
+			break
+		}
 		l.live = true
 		l.emit(instruction{Op: opLabel, D: labels[depth]})
 		l.branch(depth, false)
 	}
+	return nil
 }

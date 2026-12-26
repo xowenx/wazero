@@ -10,6 +10,7 @@ before using this revision as the performance baseline for [v0.1.2](SPEC-v0.1.2.
 | Resource | Initial internal limit |
 | --- | ---: |
 | Defined guest functions per module | 4,096 |
+| Imported function type index storage | 8 MiB (2,097,152 uint32 indices) |
 | Cumulative function body bytes | 1 MiB |
 | Emitted instructions per module | 65,536 |
 | Emitted instructions and frame slots per function | 16,384 each |
@@ -31,7 +32,8 @@ before using this revision as the performance baseline for [v0.1.2](SPEC-v0.1.2.
   other callers. Test saturation, concurrency peaks, retry, closing an engine
   mid-build, child cleanup and the absence of leaked reservations.
 - Reserve plugin capacity before starting tools. Measure the actual file before
-  load. Refund on failure before Open. Once Open starts, account conservatively
+  load. A new reservation requires the whole 8 MiB free even if the next
+  plugin would be smaller. Refund on failure before Open. Once Open starts, account conservatively
   even on a load or bind error. Closing an engine or handle cannot unload code.
 - Report the exhausted resource and limit. These are admission limits inside
   GoEngine. Shared decoding and validation run earlier. Neither compiler RSS

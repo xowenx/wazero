@@ -17,6 +17,7 @@ import (
 )
 
 func TestEngineCacheHandles(t *testing.T) {
+	count, bytes := processPlugins.usage()
 	ctx := t.Context()
 	e := NewEngine(ctx, api.CoreFeaturesV2, nil)
 	// Empty modules need no compiler. Give all handles the same module ID.
@@ -55,9 +56,11 @@ func TestEngineCacheHandles(t *testing.T) {
 	require.NoError(t, e.Close())
 	require.Zero(t, e.CompiledModuleCount())
 	require.ErrorIs(t, e.CompileModule(ctx, m, nil, false), errClosed)
+	checkUsage(t, &processPlugins, count, bytes)
 }
 
 func TestEngineReExportHost(t *testing.T) {
+	count, bytes := processPlugins.usage()
 	ctx := t.Context()
 	e := NewEngine(ctx, api.CoreFeaturesV2, nil)
 	defer e.Close()
@@ -105,6 +108,7 @@ func TestEngineReExportHost(t *testing.T) {
 	stack := []uint64{1<<32 | 42, 0, 99}
 	require.NoError(t, f.CallWithStack(ctx, stack))
 	require.Equal(t, []uint64{math.MaxUint32, math.MaxUint64, 99}, stack)
+	checkUsage(t, &processPlugins, count, bytes)
 }
 
 func TestMemoryAccessChecksBeforeStore(t *testing.T) {

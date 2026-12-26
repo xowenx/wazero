@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +18,10 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
-	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/tetratelabs/wazero/internal/wasm"
 )
@@ -32,61 +37,173 @@ var guestSource string
 //go:embed plan.go
 var planSource string
 
-// Go plugins cannot be unloaded or reloaded under a duplicate package path.
-// Cache only their immutable entry points across engines. The engine's own
-// cache bounds the lifetime of all module metadata and host bindings.
-var plugins sync.Map // SHA-256 of the compiler input -> *nativeBuild
-
-type nativeBuild struct {
-	done  chan struct{}
-	funcs []nativeFunc
-	err   error
-}
-
+// compileNative is also used directly on pre-lowered plans. Engine builds
+// hold their slot from before lowering and call compileAdmittedNative.
 func compileNative(ctx context.Context, plans []functionPlan) ([]nativeFunc, error) {
-	if err := ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil || len(plans) == 0 {
 		return nil, err
 	}
-	if len(plans) == 0 {
-		return nil, nil
+	if err := reserveJob(); err != nil {
+		return nil, err
 	}
+	return runAdmitted(ctx, func(ctx context.Context) ([]nativeFunc, error) {
+		return compileAdmittedNative(ctx, plans)
+	})
+}
+
+func newCompilerInput(plans []functionPlan) compilerInput {
 	input := compilerInput{Functions: plans}
 	for op := range input.Names {
 		input.Names[op] = wasm.InstructionName(byte(op))
 	}
-	data, err := json.Marshal(input)
+	return input
+}
+
+// compilerInputID hashes fixed-width fields and delimits each code slice
+// before marshaling. Names, embedded sources, ABI and instrumentation are
+// fixed for the life of this process. Polls appear explicitly in Code.
+func compilerInputID(plans []functionPlan) (id wasm.ModuleID) {
+	h := sha256.New()
+	var buf [21]byte
+	for _, p := range plans {
+		b := binary.LittleEndian.AppendUint32(buf[:0], p.Params)
+		b = binary.LittleEndian.AppendUint32(b, p.Results)
+		b = binary.LittleEndian.AppendUint32(b, p.Slots)
+		b = binary.LittleEndian.AppendUint32(b, p.ResultBase)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(p.Code)))
+		h.Write(b)
+		for _, i := range p.Code {
+			b = append(buf[:0], i.Op)
+			b = binary.LittleEndian.AppendUint32(b, i.D)
+			b = binary.LittleEndian.AppendUint32(b, i.X)
+			b = binary.LittleEndian.AppendUint32(b, i.Y)
+			b = binary.LittleEndian.AppendUint64(b, i.Imm)
+			h.Write(b)
+		}
+	}
+	h.Sum(id[:0])
+	return
+}
+
+func compileAdmittedNative(ctx context.Context, plans []functionPlan) ([]nativeFunc, error) {
+	if err := checkPlanBudget(plans); err != nil {
+		return nil, err
+	}
+	id := compilerInputID(plans)
+	return nativeBuilds.join(ctx, nil, id, func(ctx context.Context) ([]nativeFunc, error) {
+		r, err := processPlugins.reserve()
+		if err != nil {
+			return nil, err
+		}
+		defer r.refund()
+		data, err := json.Marshal(newCompilerInput(plans))
+		if err != nil {
+			return nil, fmt.Errorf("goengine: encode plans: %w", err)
+		}
+		if len(data) > maxCompilerInputBytes {
+			return nil, fmt.Errorf("goengine: compiler input bytes exceed limit %d", maxCompilerInputBytes)
+		}
+		pkg := fmt.Sprintf("wazero/goengine/p%x_%d", id, r.serial)
+		return r.buildPlugin(ctx, pkg, data, len(plans))
+	})
+}
+
+// Only package tests can supply an observer. Report actual tool and loader
+// invocations, including attempts that fail. Never retain a caller in a plugin.
+type stageObserverKey struct{}
+
+func measureStage(ctx context.Context, name string) func() {
+	if observe, ok := ctx.Value(stageObserverKey{}).(func(string, time.Duration)); ok {
+		start := time.Now()
+		return func() { observe(name, time.Since(start)) }
+	}
+	return func() {}
+}
+
+// Keep the linker, go command and their children in a private process group.
+// Killing just the immediate process can leave compiler children holding
+// output pipes and using the workspace after cancellation.
+func runTool(ctx context.Context, dir, stage, name string, args ...string) ([]byte, error) {
+	defer measureStage(ctx, stage)()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GOENV=off", "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "CGO_ENABLED=1",
+		"TMPDIR="+dir, "GOTMPDIR="+dir)
+	if name == "go" {
+		cmd.Env = append(cmd.Env, "GOPROXY=off")
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Cmd.Wait normally reaps the leader and stops watching ctx before it
+	// drains output inherited by grandchildren. Keep the leader waitable
+	// until the last group signal, so its PID cannot be reused.
+	cmd.Cancel = nil
+	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, fmt.Errorf("goengine: encode plans: %w", err)
+		return nil, fmt.Errorf("goengine: %s: %w", stage, err)
 	}
-	id := sha256.Sum256(data)
+	cmd.Stderr = cmd.Stdout
+	if err = cmd.Start(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("goengine: %s: %w", stage, err)
+	}
+	var out []byte
+	var readErr error
+	drained := make(chan struct{})
+	go func() {
+		out, readErr = io.ReadAll(pipe)
+		close(drained)
+	}()
+	canceled := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = pipe.Close()
+		close(canceled)
+	})
+	var info unix.Siginfo
 	for {
-		b := &nativeBuild{done: make(chan struct{})}
-		if entry, loaded := plugins.LoadOrStore(id, b); loaded {
-			other := entry.(*nativeBuild)
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-other.done:
-				// Independent callers can outlive the first compiler's context.
-				if errors.Is(other.err, context.Canceled) || errors.Is(other.err, context.DeadlineExceeded) {
-					continue
-				}
-				return other.funcs, other.err
-			}
+		err = unix.Waitid(unix.P_PID, cmd.Process.Pid, &info, unix.WEXITED|unix.WNOWAIT, nil)
+		if err != unix.EINTR {
+			break
 		}
-		b.funcs, b.err = buildPlugin(ctx, fmt.Sprintf("wazero/goengine/p%x", id), data, len(plans))
-		if b.err != nil {
-			plugins.Delete(id)
-		}
-		close(b.done)
-		return b.funcs, b.err
 	}
+	if err == nil {
+		select {
+		case <-drained:
+		case <-time.After(2 * time.Second):
+			err = exec.ErrWaitDelay
+		}
+	}
+	// AfterFunc may already be sending the group signal. Join it before Wait.
+	if !stop() {
+		<-canceled
+	} else if err != nil {
+		if err != unix.ECHILD {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		_ = pipe.Close()
+	}
+	<-drained
+	if waitErr := cmd.Wait(); err == nil {
+		err = waitErr
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err == nil {
+		err = readErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("goengine: %s: %w\n%s", stage, err, out)
+	}
+	return out, nil
 }
 
 // buildPlugin owns a private workspace. Only the loaded code survives return.
 // The compiler runs in its own process because cmd/compile uses package globals
 // and may call os.Exit on malformed IR or an incompatible toolchain.
-func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nativeFunc, error) {
+func (r *pluginReservation) buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nativeFunc, error) {
 	if runtime.Version() != compilerVersion {
 		return nil, fmt.Errorf("goengine: need host built with %s, got %s", compilerVersion, runtime.Version())
 	}
@@ -96,23 +213,7 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 	}
 	defer os.RemoveAll(dir)
 
-	run := func(stage, name string, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, name, args...)
-		cmd.Dir = dir
-		cmd.Env = append(cmd.Environ(), "GOENV=off", "GOWORK=off", "GOFLAGS=", "GOTOOLCHAIN=local", "CGO_ENABLED=1")
-		if name == "go" {
-			cmd.Env = append(cmd.Env, "GOPROXY=off")
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("goengine: %s: %w\n%s", stage, err, out)
-		}
-		return out, nil
-	}
-	env, err := run("locate toolchain", "go", "env", "-json", "GOVERSION", "GOROOT", "GOTOOLDIR")
+	env, err := runTool(ctx, dir, "locate toolchain", "go", "env", "-json", "GOVERSION", "GOROOT", "GOTOOLDIR")
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +228,7 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 		return nil, fmt.Errorf("goengine: compiler overlay: %w", err)
 	}
 	compiler := filepath.Join(dir, "compile")
-	if _, err = run("build compiler", "go", "build", "-pgo=off", "-ldflags=-s -w", "-overlay=overlay.json", "-o", compiler, "cmd/compile"); err != nil {
+	if _, err = runTool(ctx, dir, "build compiler", "go", "build", "-pgo=off", "-ldflags=-s -w", "-overlay=overlay.json", "-o", compiler, "cmd/compile"); err != nil {
 		return nil, err
 	}
 	// Plugins and the host must agree on shared packages and instrumentation.
@@ -147,7 +248,7 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 		}
 	}
 	list = append(list, packages...)
-	cfg, err := run("locate plugin dependencies", "go", list...)
+	cfg, err := runTool(ctx, dir, "locate plugin dependencies", "go", list...)
 	if err != nil {
 		return nil, err
 	}
@@ -160,18 +261,37 @@ func buildPlugin(ctx context.Context, pkg string, data []byte, count int) ([]nat
 	}
 	compile := append(tools, "-o", "guest.a", "-p", pkg, "-lang=go1.27", "-complete", "-goversion", compilerVersion,
 		"-dynlink", "-importcfg", "deps.cfg", "-pack", "guest.go")
-	if _, err = run("compile IR", compiler, compile...); err != nil {
+	if _, err = runTool(ctx, dir, "compile IR", compiler, compile...); err != nil {
 		return nil, err
 	}
-	lib := filepath.Join(dir, "guest.so")
+	// plugin.Open caches the canonical file path even after RemoveAll. The
+	// temporary directory name can recur, so include the plugin identity too.
+	lib := filepath.Join(dir, filepath.Base(pkg)+".so")
 	link := append(tools, "-o", lib, "-importcfg", "deps.cfg", "-pluginpath", pkg,
 		"-buildmode=plugin", "-w", "-extld=gcc", "guest.a")
-	if _, err = run("link plugin", filepath.Join(tool.GOTOOLDIR, "link"), link...); err != nil {
+	if _, err = runTool(ctx, dir, "link plugin", filepath.Join(tool.GOTOOLDIR, "link"), link...); err != nil {
 		return nil, err
+	}
+	return r.open(ctx, lib, count)
+}
+
+func (r *pluginReservation) open(ctx context.Context, lib string, count int) ([]nativeFunc, error) {
+	info, err := os.Stat(lib)
+	if err != nil {
+		return nil, fmt.Errorf("goengine: stat plugin: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("goengine: plugin is not a regular file")
+	}
+	if info.Size() > maxPluginBytes {
+		return nil, fmt.Errorf("goengine: plugin file size %d exceeds limit %d", info.Size(), maxPluginBytes)
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Open and even a failed symbol lookup can leave code mapped.
+	r.settle(info.Size())
+	defer measureStage(ctx, "open plugin")()
 	p, err := plugin.Open(lib)
 	if err != nil {
 		return nil, fmt.Errorf("goengine: load plugin: %w", err)

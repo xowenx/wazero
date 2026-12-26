@@ -119,6 +119,7 @@ func TestNativeCompileConcurrent(t *testing.T) {
 }
 
 func TestNativeCompilerIsolation(t *testing.T) {
+	count, bytes := processPlugins.usage()
 	// Inject a deliberately invalid internal plan after the lowering boundary.
 	// Even a compiler fatal error should only terminate the private worker.
 	tmp := t.TempDir()
@@ -130,4 +131,6 @@ func TestNativeCompilerIsolation(t *testing.T) {
 	if files, err := os.ReadDir(tmp); err != nil || len(files) > 0 {
 		t.Fatalf("compiler left files %v, %v", files, err)
 	}
+	checkUsage(t, &processPlugins, count, bytes)
+	checkIdle(t)
 }
