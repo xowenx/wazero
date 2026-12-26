@@ -1,0 +1,8 @@
+module,bytes,struct.new,struct.get,struct.set,array.new_fixed,array.new_data,array.new_default,array.get,array.set,call_ref,call_indirect,ref.as_non_null,ref.i31,i31.get_s,i31.get_u,br_on_cast,br_on_cast_fail,rec,sub,table,data,import,has_f64,has_f32
+fft.wasm,3409,1,109,0,1,0,1,28,27,0,0,0,0,0,0,0,0,0,0,0,0,2,1,0
+fib.wasm,235,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+loop.wasm,196,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+quicksort.wasm,2064,3,66,0,1,0,1,21,12,1,0,2,0,0,0,0,0,1,1,0,0,0,0,0
+soli.wasm,1730,15,46,0,3,9,0,16,6,0,0,40,0,0,0,0,0,0,0,0,1,0,0,0
+takc.wasm,325,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+taku.wasm,393,4,3,0,1,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0

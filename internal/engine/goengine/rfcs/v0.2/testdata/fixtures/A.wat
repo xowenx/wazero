@@ -1,0 +1,13 @@
+(module
+  (type $cell (struct (field i32)))
+  (import "env" "pause" (func $pause))
+  (global $held (mut (ref null $cell)) (ref.null $cell))
+  (func $consume (param $p (ref null $cell)) (result i32)
+    (struct.get $cell 0 (local.get $p)))
+  (func (export "eval") (param $x i32) (result i32)
+    (local $p (ref null $cell))
+    (local.set $p (struct.new $cell (local.get $x)))
+    (call $pause)
+    (i32.add (call $consume (local.get $p)) (i32.const 25)))
+  (func (export "read") (result i32)
+    (call $consume (global.get $held))))
