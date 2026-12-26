@@ -1,5 +1,7 @@
 # GoEngine v0.1
 
+[v0.1.1 · 编译预算与覆盖](SPEC-v0.1.1.md) · [v0.1.2 · 编译器复用与执行实验](SPEC-v0.1.2.md)
+
 [里程碑规格](SPEC.md) · [v1.0 测试矩阵与复跑方法](COVERAGE.md) · [可运行示例](../../../examples/goengine/) · [三引擎对照](../../../goengine_test.go) · [原始测量数据](../../../examples/goengine/measurements.csv)
 
 我们想验证一件事。保留 wazero 的校验、实例化、宿主接口和公开调用协议，能否把运行时收到的 Wasm 函数交给 Go 自己的编译器，生成受 Go 调度器管理的机器码？
