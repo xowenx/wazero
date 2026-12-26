@@ -1,5 +1,11 @@
 # wazero: the zero dependency WebAssembly runtime for Go developers
 
+> **Fork experiment** · [GoEngine v0.1 中文说明](internal/engine/goengine/README.md) · [Specification](internal/engine/goengine/SPEC.md) · [Run the MoonBit example](examples/goengine/)
+>
+> This branch adds an opt-in compiler for trusted integer modules. It requires
+> Linux/amd64, Go 1.27.5, CGO and GCC. The upstream documentation below
+> describes the standard engines, which remain the default.
+
 [![Go Reference](https://pkg.go.dev/badge/github.com/tetratelabs/wazero.svg)](https://pkg.go.dev/github.com/tetratelabs/wazero) [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 WebAssembly is a way to safely run code compiled in other languages. Runtimes
