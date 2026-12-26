@@ -1,0 +1,98 @@
+name: GoEngine CI
+
+on:
+  push:
+    branches: ['goengine-*', 'goengine/**', main]
+  pull_request:
+    branches: ['goengine-*', 'goengine/**', main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goengine-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: '1.27.5'
+  CGO_ENABLED: '1'
+  GOTOOLCHAIN: local
+  GOWORK: 'off'
+  GOMAXPROCS: '4'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compatibility:
+    name: Default and CGO-disabled builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Test stock engines
+        run: |
+          umask 022
+          go test -count=1 -timeout=15m ./...
+      - name: Verify CGO-disabled compatibility even with the tag
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          umask 022
+          go test -count=1 -short -timeout=15m -tags=wazero_goengine ./...
+
+  goengine:
+    name: GoEngine, Core V2 and race checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: go.sum
+      - name: Verify pinned compiler, sources and modules
+        run: |
+          go version
+          test "$(go env GOVERSION)" = "go$GO_VERSION"
+          test -s "$(go env GOROOT)/src/cmd/compile/internal/noder/unified.go"
+          gcc --version
+          go mod verify
+      - name: Vet packages changed by GoEngine
+        run: go vet -tags=wazero_goengine . ./internal/engine/goengine ./internal/integration_test/spectest ./examples/goengine
+      - name: Run the full tagged suite including differential and spec tests
+        run: |
+          umask 022
+          go test -count=1 -timeout=15m -tags=wazero_goengine ./...
+      - name: Run GoEngine with the race detector
+        run: |
+          umask 022
+          go test -count=1 -timeout=15m -race -tags=wazero_goengine ./internal/engine/goengine ./examples/goengine
+          go test -count=1 -timeout=15m -race -tags=wazero_goengine -run '^TestGoEngine' .
+      # Reuse the warm Go build cache. Do not gate on hosted-runner timings.
+      - name: Measure five fresh processes and summarize medians
+        id: measure
+        if: github.event_name == 'push'
+        run: |
+          report="$RUNNER_TEMP/goengine"
+          mkdir -p "$report"
+          sh examples/goengine/measure.sh 2>&1 | tee "$report/measure.log"
+          python3 .github/scripts/goengine_report.py "$report"
+          cat "$report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preserve benchmark output even on measurement failure
+        if: always() && !cancelled() && github.event_name == 'push' && steps.measure.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goengine-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/goengine/
+          if-no-files-found: error
+          retention-days: 30
