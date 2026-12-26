@@ -5,6 +5,7 @@ package goengine
 // A functionPlan is consumed at compile time. Slots include all parameters,
 // zero-initialized locals and the maximum operand space. Results are contiguous.
 type functionPlan struct {
+	Params, Results   uint32
 	Slots, ResultBase uint32
 	Code              []instruction
 }
@@ -13,7 +14,9 @@ type functionPlan struct {
 // or unreachable. Other control and local operations lower to the private
 // opcodes below. For binary operations D = X op Y, for unary D = op X,
 // and for constants D = Imm. Select sets D to X if slot Imm is nonzero,
-// or Y otherwise. An i32 occupies the low 32 bits with high bits cleared.
+// or Y otherwise. For calls, globals and memory, X and Y count inputs and
+// outputs at D shared with the callback. An i32 occupies the low 32 bits
+// with high bits cleared.
 type instruction struct {
 	Op      byte
 	D, X, Y uint32

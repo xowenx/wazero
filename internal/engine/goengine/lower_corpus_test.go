@@ -52,7 +52,10 @@ func TestLowerCorpus(t *testing.T) {
 			require.NoError(t, err)
 			for i, p := range plans {
 				name := fmt.Sprintf("%s/%s function[%d]", suite.name, path, m.ImportFunctionCount+uint32(i))
-				results := len(m.TypeSection[m.FunctionSection[i]].Results)
+				sig := &m.TypeSection[m.FunctionSection[i]]
+				results := len(sig.Results)
+				require.Equal(t, uint32(len(sig.Params)), p.Params, name)
+				require.Equal(t, uint32(results), p.Results, name)
 				require.True(t, int(p.ResultBase)+results <= int(p.Slots), "%s result slots", name)
 				checkCorpusPlan(t, name, p, funcs, m.TypeSection)
 				data, err := json.Marshal(p)
@@ -97,10 +100,17 @@ func checkCorpusPlan(t *testing.T, name string, p functionPlan, funcs []wasm.Ind
 			needed = uint64(i.X) + 1
 		case wasm.OpcodeCall:
 			sig := &types[funcs[i.Imm]]
-			needed = uint64(i.D) + uint64(max(len(sig.Params), len(sig.Results)))
+			require.Equal(t, uint32(len(sig.Params)), i.X, name)
+			require.Equal(t, uint32(len(sig.Results)), i.Y, name)
+			needed = uint64(i.D) + uint64(max(i.X, i.Y))
 		case wasm.OpcodeI32Store, wasm.OpcodeI64Store, wasm.OpcodeI32Store8, wasm.OpcodeI32Store16,
 			wasm.OpcodeI64Store8, wasm.OpcodeI64Store16, wasm.OpcodeI64Store32:
 			needed = uint64(i.D) + 2
+		case wasm.OpcodeI32Load, wasm.OpcodeI64Load, wasm.OpcodeI32Load8S, wasm.OpcodeI32Load8U, wasm.OpcodeI32Load16S,
+			wasm.OpcodeI32Load16U, wasm.OpcodeI64Load8S, wasm.OpcodeI64Load8U, wasm.OpcodeI64Load16S, wasm.OpcodeI64Load16U,
+			wasm.OpcodeI64Load32S, wasm.OpcodeI64Load32U, wasm.OpcodeMemoryGrow, wasm.OpcodeMemorySize,
+			wasm.OpcodeGlobalGet, wasm.OpcodeGlobalSet:
+			needed = uint64(i.D) + 1
 		case wasm.OpcodeSelect:
 			needed = max(needed, i.Imm+1)
 		}

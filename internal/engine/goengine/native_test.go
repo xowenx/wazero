@@ -16,7 +16,7 @@ import (
 
 func TestNativeBodies(t *testing.T) {
 	plans := []functionPlan{
-		{Slots: 4, ResultBase: 2, Code: []instruction{
+		{Params: 2, Results: 1, Slots: 4, ResultBase: 2, Code: []instruction{
 			{Op: opMove, D: 2, X: 0},
 			{Op: wasm.OpcodeI32Const, D: 3, Imm: 1},
 			{Op: opLabel, D: 1},
@@ -25,12 +25,12 @@ func TestNativeBodies(t *testing.T) {
 			{Op: opJumpNonzero, D: 1, X: 1},
 			{Op: opLabel, D: 2},
 		}},
-		{Slots: 3, ResultBase: 0, Code: []instruction{
+		{Results: 3, Slots: 3, ResultBase: 0, Code: []instruction{
 			{Op: wasm.OpcodeI64Const, D: 0, Imm: math.MaxUint64},
 			{Op: wasm.OpcodeI64Popcnt, D: 1, X: 0},
 			{Op: wasm.OpcodeI64LtS, D: 2, X: 0, Y: 1},
 			{Op: wasm.OpcodeI64DivS, D: 1, X: 1, Y: 0},
-			{Op: wasm.OpcodeCall, Imm: 5, D: 2},
+			{Op: wasm.OpcodeCall, Imm: 5, D: 2, X: 1, Y: 1},
 		}},
 	}
 	f, err := compileNative(t.Context(), plans)
@@ -51,9 +51,13 @@ func TestNativeBodies(t *testing.T) {
 		if op != uint32(wasm.OpcodeCall) || imm != 5 || slot != 2 {
 			t.Fatalf("wrong callback (%d, %d, %d)", op, imm, slot)
 		}
+		if frame[slot] != 1 {
+			t.Fatalf("input was not materialized before the call: %d", frame[slot])
+		}
+		frame[slot] = 42
 		called = true
 	})
-	if !called || frame[1] != math.MaxUint64-63 || frame[2] != 1 {
+	if !called || frame[1] != math.MaxUint64-63 || frame[2] != 42 {
 		t.Fatalf("callback %t, frame %v", called, frame)
 	}
 }

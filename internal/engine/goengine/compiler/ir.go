@@ -42,9 +42,11 @@ func installWasmIR() {
 		pri.synthetic = func(pos src.XPos, r *reader) {
 			args := r.syntheticArgs()
 			b := wasmBuilder{pos: pos, frame: args[0], host: args[1], helpers: funcs}
+			b.initialize(r.curfn, plan)
 			for _, inst := range plan.Code {
 				b.emit(inst, input.Names[inst.Op])
 			}
+			b.store(plan.ResultBase, plan.Results)
 			b.stmt(ir.NewReturnStmt(pos, nil))
 			r.curfn.Endlineno = pos
 			r.curfn.Body = b.body
@@ -58,6 +60,7 @@ type wasmBuilder struct {
 	frame, host ir.Node
 	helpers     map[string]*ir.Func
 	body        ir.Nodes
+	locals      []*ir.Name
 }
 
 func (b *wasmBuilder) stmt(s ir.Node) { b.body.Append(typecheck.Stmt(s)) }
@@ -66,7 +69,40 @@ func (b *wasmBuilder) lit(n uint64) ir.Node {
 	return ir.NewBasicLit(b.pos, types.Types[types.TUINT64], constant.MakeUint64(n))
 }
 
+// Go's SSA builder can promote scalar temporaries to registers across
+// branches and loops. Bound IR growth for large, sparse Wasm frames by
+// leaving those frames in the provided slice.
+func (b *wasmBuilder) initialize(fn *ir.Func, plan functionPlan) {
+	if plan.Slots > 64 {
+		return
+	}
+	b.locals = make([]*ir.Name, plan.Slots)
+	for i := range plan.Slots {
+		b.locals[i] = typecheck.TempAt(b.pos, fn, types.Types[types.TUINT64])
+		value := b.lit(0)
+		if i < plan.Params {
+			value = b.frameSlot(i)
+		}
+		b.stmt(b.set(i, value))
+	}
+}
+
+func (b *wasmBuilder) store(start, count uint32) {
+	if b.locals != nil {
+		for i := start; i < start+count; i++ {
+			b.stmt(ir.NewAssignStmt(b.pos, b.frameSlot(i), b.locals[i]))
+		}
+	}
+}
+
 func (b *wasmBuilder) slot(n uint32) ir.Node {
+	if b.locals != nil {
+		return b.locals[n]
+	}
+	return b.frameSlot(n)
+}
+
+func (b *wasmBuilder) frameSlot(n uint32) ir.Node {
 	return typecheck.Expr(ir.NewIndexExpr(b.pos, b.frame, ir.NewInt(b.pos, int64(n))))
 }
 
@@ -131,7 +167,13 @@ func (b *wasmBuilder) emit(in instruction, name string) {
 		"i32.load", "i32.load8_u", "i32.load8_s", "i32.load16_u", "i32.load16_s",
 		"i64.load", "i64.load8_u", "i64.load8_s", "i64.load16_u", "i64.load16_s", "i64.load32_u", "i64.load32_s",
 		"i32.store", "i32.store8", "i32.store16", "i64.store", "i64.store8", "i64.store16", "i64.store32":
+		b.store(in.D, in.X)
 		b.stmt(b.hostCall(in.Op, in.Imm, in.D))
+		if b.locals != nil {
+			for i := in.D; i < in.D+in.Y; i++ {
+				b.stmt(b.set(i, b.frameSlot(i)))
+			}
+		}
 	case "select":
 		b.choose(in.D, b.binary(ir.ONE, b.slot(uint32(in.Imm)), b.lit(0)), b.slot(in.X), b.slot(in.Y))
 	case "i32.const", "i64.const":

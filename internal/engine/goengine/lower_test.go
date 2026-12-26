@@ -43,13 +43,13 @@ func TestLowerCallFrame(t *testing.T) {
 		}},
 	}
 	require.Equal(t, functionPlan{
-		Slots: 5, ResultBase: 2,
+		Params: 1, Results: 1, Slots: 5, ResultBase: 2,
 		Code: []instruction{
 			{Op: opMove, D: 2, X: 0},
 			{Op: opMove, D: 1, X: 2},
-			{Op: wasm.OpcodeCall, D: 3},
-			{Op: wasm.OpcodeI64Store8, D: 3, Imm: math.MaxUint32},
-			{Op: wasm.OpcodeI64Load, D: 2, Imm: 300},
+			{Op: wasm.OpcodeCall, D: 3, Y: 2},
+			{Op: wasm.OpcodeI64Store8, D: 3, X: 2, Imm: math.MaxUint32},
+			{Op: wasm.OpcodeI64Load, D: 2, X: 1, Y: 1, Imm: 300},
 		},
 	}, lowerOne(t, m, false))
 }
@@ -67,13 +67,13 @@ func TestLowerTypedSelect(t *testing.T) {
 			wasm.OpcodeMemoryGrow, 0, wasm.OpcodeEnd,
 		}}},
 	}
-	require.Equal(t, functionPlan{Slots: 3, Code: []instruction{
+	require.Equal(t, functionPlan{Results: 1, Slots: 3, Code: []instruction{
 		{Op: wasm.OpcodeI64Const, Imm: math.MaxUint64},
 		{Op: wasm.OpcodeI64Const, D: 1, Imm: 2},
-		{Op: wasm.OpcodeMemorySize, D: 2},
+		{Op: wasm.OpcodeMemorySize, D: 2, Y: 1},
 		{Op: wasm.OpcodeSelect, X: 0, Y: 1, Imm: 2},
 		{Op: wasm.OpcodeI32WrapI64},
-		{Op: wasm.OpcodeMemoryGrow},
+		{Op: wasm.OpcodeMemoryGrow, X: 1, Y: 1},
 	}}, lowerOne(t, m, false))
 }
 

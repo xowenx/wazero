@@ -64,7 +64,7 @@ func lowerModule(m *wasm.Module, ensureTermination bool) ([]functionPlan, error)
 			types:  m.TypeSection,
 			funcs:  funcs,
 			poll:   ensureTermination,
-			plan:   functionPlan{Slots: base + results, ResultBase: base},
+			plan:   functionPlan{Params: uint32(len(sig.Params)), Results: results, Slots: base + results, ResultBase: base},
 			frames: []controlFrame{{base: base, results: results}},
 			sp:     base,
 			live:   true,
@@ -128,6 +128,12 @@ func (l *lowerer) emit(i instruction) {
 	}
 }
 
+// Record the argument range the callback reads and the result range it
+// writes. Other operands can stay in Go locals across the call.
+func (l *lowerer) callback(op wasm.Opcode, imm uint32, in, out uint32) {
+	l.emit(instruction{Op: op, Imm: uint64(imm), D: l.stack(in, out), X: in, Y: out})
+}
+
 func (l *lowerer) lower(op wasm.Opcode) error {
 	switch op {
 	case wasm.OpcodeNop:
@@ -160,8 +166,7 @@ func (l *lowerer) lower(op wasm.Opcode) error {
 	case wasm.OpcodeCall:
 		idx := l.u32()
 		t := &l.types[l.funcs[idx]]
-		d := l.stack(uint32(len(t.Params)), uint32(len(t.Results)))
-		l.emit(instruction{Op: op, D: d, Imm: uint64(idx)})
+		l.callback(op, idx, uint32(len(t.Params)), uint32(len(t.Results)))
 	case wasm.OpcodeDrop:
 		l.stack(1, 0)
 	case wasm.OpcodeSelect, wasm.OpcodeTypedSelect:
@@ -183,16 +188,16 @@ func (l *lowerer) lower(op wasm.Opcode) error {
 		}
 		l.emit(instruction{Op: opMove, D: l.u32(), X: l.stack(1, keep)})
 	case wasm.OpcodeGlobalGet:
-		l.emit(instruction{Op: op, D: l.stack(0, 1), Imm: uint64(l.u32())})
+		l.callback(op, l.u32(), 0, 1)
 	case wasm.OpcodeGlobalSet:
-		l.emit(instruction{Op: op, D: l.stack(1, 0), Imm: uint64(l.u32())})
+		l.callback(op, l.u32(), 1, 0)
 	case wasm.OpcodeMemorySize, wasm.OpcodeMemoryGrow:
 		l.u32() // Reserved memory index.
 		var in uint32
 		if op == wasm.OpcodeMemoryGrow {
 			in = 1
 		}
-		l.emit(instruction{Op: op, D: l.stack(in, 1)})
+		l.callback(op, 0, in, 1)
 	case wasm.OpcodeI32Const:
 		v, _, _ := leb128.DecodeInt32(&l.body)
 		l.emit(instruction{Op: op, D: l.stack(0, 1), Imm: uint64(uint32(v))})
@@ -204,11 +209,11 @@ func (l *lowerer) lower(op wasm.Opcode) error {
 		case op == wasm.OpcodeI32Load, op == wasm.OpcodeI64Load,
 			wasm.OpcodeI32Load8S <= op && op <= wasm.OpcodeI64Load32U:
 			l.u32() // Alignment is a hint.
-			l.emit(instruction{Op: op, D: l.stack(1, 1), Imm: uint64(l.u32())})
+			l.callback(op, l.u32(), 1, 1)
 		case op == wasm.OpcodeI32Store, op == wasm.OpcodeI64Store,
 			wasm.OpcodeI32Store8 <= op && op <= wasm.OpcodeI64Store32:
 			l.u32()
-			l.emit(instruction{Op: op, D: l.stack(2, 0), Imm: uint64(l.u32())})
+			l.callback(op, l.u32(), 2, 0)
 		case op == wasm.OpcodeI32Eqz, op == wasm.OpcodeI64Eqz,
 			wasm.OpcodeI32Clz <= op && op <= wasm.OpcodeI32Popcnt,
 			wasm.OpcodeI64Clz <= op && op <= wasm.OpcodeI64Popcnt,
